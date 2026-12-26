@@ -589,6 +589,8 @@ export interface UserImageWorksData {
         title: string
         illustType: 0 | 1 | 2
         userName: string
+        /** 投稿时间 */
+        createDate: string
         /** 更新时间。画师替换图片后会变化 */
         updateDate: string
         isMasked: boolean

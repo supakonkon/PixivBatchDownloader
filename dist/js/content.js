@@ -27933,7 +27933,7 @@ __webpack_require__.r(__webpack_exports__);
 /** 需要停止本次任务的错误（不是某个作品自身的问题） */
 class StopBackup extends Error {
 }
-/** 自动保存关注的画师的作品。
+/** 自动保存公开关注的画师的作品。
  *
  * 文件先保存到浏览器下载目录里的 temp/pixiv/{画师名}/，由 NAS 取走并确认保存后从那里删除。
  * 所以「文件从下载目录里消失」就表示这个文件已经保存好了。
@@ -28025,12 +28025,12 @@ class ArtistBackup {
         if (!(await this.waitFollowingList())) {
             return;
         }
-        this.syncFollowing();
+        await this.syncFollowing();
         /** 本次任务里处理过的画师，不论成功与否都不再处理 */
         const visited = new Set();
         while (this.enabled) {
             if (this.again) {
-                this.syncFollowing();
+                await this.syncFollowing();
             }
             const id = this.nextArtist(visited);
             if (id !== undefined) {
@@ -28100,33 +28100,66 @@ class ArtistBackup {
         }
         return _FollowingList__WEBPACK_IMPORTED_MODULE_7__.followingList.following.length > 0;
     }
-    syncFollowing() {
+    /** 更新需要处理的画师。
+     *
+     * FollowingList 不区分公开和非公开关注，所以在关注有增加、或者距离上次获取超过 24 小时的时候，单独获取公开关注 */
+    async syncFollowing() {
         this.again = false;
-        this.dueTime = this.getUnixTime() - this.checkInterval;
-        const following = _FollowingList__WEBPACK_IMPORTED_MODULE_7__.followingList.following.map(Number);
-        if (following.length === 0) {
+        const now = this.getUnixTime();
+        this.dueTime = now - this.checkInterval;
+        const following = new Set(_FollowingList__WEBPACK_IMPORTED_MODULE_7__.followingList.following.map(Number));
+        if (following.size === 0) {
             return;
         }
-        const known = new Set(this.state.known);
-        const added = known.size === 0 ? [] : following.filter((id) => !known.has(id));
-        const current = new Set(following);
-        this.state.priority = [
-            ...new Set([...added, ...this.state.priority]),
-        ].filter((id) => current.has(id));
-        this.state.known = Uint32Array.from(following);
-        this.saveState();
+        const { state } = this;
+        const known = new Set(state.known);
+        const old = state.publicFollowing;
+        let list = [...(old || [])];
+        const added = known.size > 0 && [...following].some((id) => !known.has(id));
+        if (!old || added || (state.publicTime || 0) <= this.dueTime) {
+            if (added) {
+                // 关注的变化是在发送请求时检测到的，需要等 pixiv 处理完毕
+                await _utils_Utils__WEBPACK_IMPORTED_MODULE_14__.Utils.sleep(3000);
+            }
+            list = await this.getPublicFollowing();
+            state.publicTime = now;
+            if (old) {
+                const oldSet = new Set(old);
+                const newArtists = list.filter((id) => !oldSet.has(id));
+                state.priority = [...new Set([...newArtists, ...state.priority])];
+            }
+        }
+        // 移除已取消关注的画师
+        list = list.filter((id) => !known.has(id) || following.has(id));
+        const current = new Set(list);
+        state.priority = state.priority.filter((id) => current.has(id));
+        state.publicFollowing = Uint32Array.from(list);
+        state.known = Uint32Array.from(following);
+        await this.saveState();
+    }
+    async getPublicFollowing() {
+        const result = [];
+        const limit = 100;
+        for (let offset = 0;; offset += limit) {
+            await this.waitRequest();
+            const { body } = await _API__WEBPACK_IMPORTED_MODULE_1__.API.getFollowingList(_store_Store__WEBPACK_IMPORTED_MODULE_12__.store.loggedUserID, 'show', '', offset, limit);
+            result.push(...body.users.map((user) => Number(user.userId)));
+            if (body.users.length === 0 || offset + limit >= body.total) {
+                return result;
+            }
+        }
     }
     /** 关注列表是从新到旧排列的。为了尽早保存关注已久的画师，从末尾（最早的关注）开始处理。
      * 启用此功能之后新关注的画师在 priority 里，会优先处理 */
     nextArtist(visited) {
-        const { priority, known } = this.state;
+        const { priority, publicFollowing } = this.state;
         return (priority.find((id) => !visited.has(id)) ??
-            known.findLast((id) => !visited.has(id) && this.getRecord(id).checked <= this.dueTime));
+            publicFollowing?.findLast((id) => !visited.has(id) && this.getRecord(id).checked <= this.dueTime));
     }
     /** 是否需要中断当前的画师：功能被关闭，或者有新关注的画师需要优先处理 */
-    interrupted(id) {
+    async interrupted(id) {
         if (this.again) {
-            this.syncFollowing();
+            await this.syncFollowing();
         }
         const [first] = this.state.priority;
         return !this.enabled || (first !== undefined && first !== id);
@@ -28156,7 +28189,7 @@ class ArtistBackup {
         // 检查未保存的作品，以及最新的一些作品（它们可能被画师替换了）
         const target = ids.filter((work, index) => index < this.batch || !saved.has(Number(work)));
         for (let i = 0; i < target.length; i += this.batch) {
-            if (this.interrupted(id)) {
+            if (await this.interrupted(id)) {
                 return false;
             }
             const batch = target.slice(i, i + this.batch);
@@ -28180,16 +28213,19 @@ class ArtistBackup {
                 if (oldDate === date) {
                     continue;
                 }
-                if (this.interrupted(id)) {
+                if (await this.interrupted(id)) {
                     return false;
                 }
                 // 作品被替换过时使用不同的文件名，以保留旧版本
                 let title = [...work.title].slice(0, 50).join('');
+                // 文件的日期：首次保存时使用投稿时间，替换后的版本使用更新时间
+                let fileDate = Math.floor(Date.parse(work.createDate) / 1000);
                 if (oldDate !== undefined) {
+                    fileDate = date;
                     title += ` (${this.formatDate(work.updateDate)})`;
                 }
                 try {
-                    await this.backupWork({ artist: id, work: Number(workId), date, files: [] }, work.userName, title, work.illustType === 2);
+                    await this.backupWork({ artist: id, work: Number(workId), date, files: [] }, work.userName, title, fileDate, work.illustType === 2);
                 }
                 catch (error) {
                     this.checkWorkError(error, `work ${workId}`);
@@ -28210,11 +28246,12 @@ class ArtistBackup {
         }
         console.error(`画师自动保存跳过 ${target}`, error);
     }
-    async backupWork(pending, artistName, title, isUgoira) {
+    async backupWork(pending, artistName, title, fileDate, isUgoira) {
         const id = pending.work.toString();
         const folder = this.safeName(artistName) || pending.artist.toString();
         const save = async (blob, fileId, ext) => {
-            const name = `${fileId} - ${this.safeName(title)}.${ext}`;
+            // 浏览器不能设置文件的日期，所以用 .t{Unix 时间} 传递给 NAS。NAS 设置日期后会从文件名里移除它
+            const name = `${fileId} - ${this.safeName(title)}.t${fileDate}.${ext}`;
             await this.saveFile(blob, `temp/pixiv/${folder}/${name}`, pending);
         };
         await this.waitRequest();
@@ -54656,12 +54693,12 @@ One possible reason: Your Pixiv account has been banned.`,
         `Автоматическое <span class="key">сохранение</span> художников`,
     ],
     _画师自动保存的说明: [
-        `自动保存你关注的画师（包括非公开关注）的插画、漫画、动图。<br><br>- 文件会先保存到浏览器下载目录里的 temp/pixiv/画师名/，由 NAS 取走。被取走后才视为已保存。<br>- 从最早关注的画师开始依次处理。启用后新关注的画师会立即插队处理。<br>- 打开 pixiv 时，如果距离上次检查超过 24 小时，就检查新作品。<br>- 使用“下载间隔”和“减慢抓取速度”设置的间隔时间。<br>- 等待取走的文件达到 512 MB 时会暂停下载。<br>- 如果检测到 pixiv 的警告，会自动关闭此功能。`,
-        `自動儲存你關注的畫師（包括非公開關注）的插畫、漫畫、動圖。<br><br>- 檔案會先儲存到瀏覽器下載目錄裡的 temp/pixiv/畫師名/，由 NAS 取走。被取走後才視為已儲存。<br>- 從最早關注的畫師開始依次處理。啟用後新關注的畫師會立即插隊處理。<br>- 開啟 pixiv 時，如果距離上次檢查超過 24 小時，就檢查新作品。<br>- 使用「下載間隔」和「減慢擷取速度」設定的間隔時間。<br>- 等待取走的檔案達到 512 MB 時會暫停下載。<br>- 如果檢測到 pixiv 的警告，會自動關閉此功能。`,
-        `Automatically saves illustrations, manga and ugoira by the artists you follow (including private follows).<br><br>- Files are first saved to temp/pixiv/artist name/ in the browser's download folder and collected by the NAS. A work counts as saved only after it has been collected.<br>- Artists are processed from the oldest follow to the newest. Artists you follow after enabling this are processed right away.<br>- When you open pixiv, new works are checked if more than 24 hours have passed since the last check.<br>- The intervals of "Download interval" and "Slow down crawl" are used.<br>- Downloading pauses while 512 MB of files are waiting to be collected.<br>- This feature is turned off automatically if a warning from pixiv is detected.`,
-        `フォロー中のArtist（非公開フォローを含む）のイラスト・漫画・うごイラを自動で保存します。<br><br>- ブラウザのダウンロード先の temp/pixiv/Artist名/ に置き、NASが回収します。回収された時点で保存済みとします。<br>- 古いフォローから順に処理します。オンにした後で新しくフォローしたArtistは、すぐに処理します。<br>- pixivを開いたとき、前回の確認から24時間以上過ぎていれば新作を確認します。<br>- 間隔は「ダウンロード間隔」と「クロールを遅くする」の設定を使います。<br>- 回収待ちが512MBに達すると、減るまで待ちます。<br>- pixivからの警告を検知すると、自動でオフになります。`,
-        `팔로우한 작가(비공개 팔로우 포함)의 일러스트, 만화, 우고이라를 자동으로 저장합니다.<br><br>- 파일은 브라우저 다운로드 폴더의 temp/pixiv/작가 이름/에 저장되고 NAS가 수거합니다. 수거된 후에 저장된 것으로 간주합니다.<br>- 오래된 팔로우부터 순서대로 처리합니다. 켠 후에 새로 팔로우한 작가는 바로 처리합니다.<br>- pixiv를 열 때 마지막 확인 후 24시간이 지났으면 새 작품을 확인합니다.<br>- "다운로드 간격", "천천히 크롤링" 설정의 간격을 사용합니다.<br>- 수거 대기 파일이 512MB에 도달하면 다운로드를 일시 중지합니다.<br>- pixiv의 경고가 감지되면 이 기능은 자동으로 꺼집니다.`,
-        `Автоматически сохраняет иллюстрации, мангу и угойры художников, на которых вы подписаны (включая скрытые подписки).<br><br>- Файлы сначала сохраняются в temp/pixiv/имя художника/ в папке загрузок браузера, откуда их забирает NAS. Работа считается сохранённой только после этого.<br>- Художники обрабатываются от самых старых подписок к новым. Новые подписки после включения обрабатываются сразу.<br>- При открытии pixiv новые работы проверяются, если с последней проверки прошло более 24 часов.<br>- Используются интервалы из настроек «Интервал загрузки» и «Замедлить сканирование».<br>- Загрузка приостанавливается, когда ожидающие файлы достигают 512 МБ.<br>- При обнаружении предупреждения от pixiv функция отключается автоматически.`,
+        `自动保存你公开关注的画师的插画、漫画、动图。不会保存非公开关注的画师。<br><br>- 文件会先保存到浏览器下载目录里的 temp/pixiv/画师名/，由 NAS 取走。被取走后才视为已保存。<br>- 从最早关注的画师开始依次处理。启用后新关注的画师会立即插队处理。<br>- 打开 pixiv 时，如果距离上次检查超过 24 小时，就检查新作品。<br>- 使用“下载间隔”和“减慢抓取速度”设置的间隔时间。<br>- 等待取走的文件达到 512 MB 时会暂停下载。<br>- 如果检测到 pixiv 的警告，会自动关闭此功能。`,
+        `自動儲存你公開關注的畫師的插畫、漫畫、動圖。不會儲存非公開關注的畫師。<br><br>- 檔案會先儲存到瀏覽器下載目錄裡的 temp/pixiv/畫師名/，由 NAS 取走。被取走後才視為已儲存。<br>- 從最早關注的畫師開始依次處理。啟用後新關注的畫師會立即插隊處理。<br>- 開啟 pixiv 時，如果距離上次檢查超過 24 小時，就檢查新作品。<br>- 使用「下載間隔」和「減慢擷取速度」設定的間隔時間。<br>- 等待取走的檔案達到 512 MB 時會暫停下載。<br>- 如果檢測到 pixiv 的警告，會自動關閉此功能。`,
+        `Automatically saves illustrations, manga and ugoira by the artists you follow publicly. Private follows are not saved.<br><br>- Files are first saved to temp/pixiv/artist name/ in the browser's download folder and collected by the NAS. A work counts as saved only after it has been collected.<br>- Artists are processed from the oldest follow to the newest. Artists you follow after enabling this are processed right away.<br>- When you open pixiv, new works are checked if more than 24 hours have passed since the last check.<br>- The intervals of "Download interval" and "Slow down crawl" are used.<br>- Downloading pauses while 512 MB of files are waiting to be collected.<br>- This feature is turned off automatically if a warning from pixiv is detected.`,
+        `公開フォロー中のArtistのイラスト・漫画・うごイラを自動で保存します。非公開フォローは保存しません。<br><br>- ブラウザのダウンロード先の temp/pixiv/Artist名/ に置き、NASが回収します。回収された時点で保存済みとします。<br>- 古いフォローから順に処理します。オンにした後で新しくフォローしたArtistは、すぐに処理します。<br>- pixivを開いたとき、前回の確認から24時間以上過ぎていれば新作を確認します。<br>- 間隔は「ダウンロード間隔」と「クロールを遅くする」の設定を使います。<br>- 回収待ちが512MBに達すると、減るまで待ちます。<br>- pixivからの警告を検知すると、自動でオフになります。`,
+        `공개로 팔로우한 작가의 일러스트, 만화, 우고이라를 자동으로 저장합니다. 비공개 팔로우는 저장하지 않습니다.<br><br>- 파일은 브라우저 다운로드 폴더의 temp/pixiv/작가 이름/에 저장되고 NAS가 수거합니다. 수거된 후에 저장된 것으로 간주합니다.<br>- 오래된 팔로우부터 순서대로 처리합니다. 켠 후에 새로 팔로우한 작가는 바로 처리합니다.<br>- pixiv를 열 때 마지막 확인 후 24시간이 지났으면 새 작품을 확인합니다.<br>- "다운로드 간격", "천천히 크롤링" 설정의 간격을 사용합니다.<br>- 수거 대기 파일이 512MB에 도달하면 다운로드를 일시 중지합니다.<br>- pixiv의 경고가 감지되면 이 기능은 자동으로 꺼집니다.`,
+        `Автоматически сохраняет иллюстрации, мангу и угойры художников, на которых вы подписаны открыто. Скрытые подписки не сохраняются.<br><br>- Файлы сначала сохраняются в temp/pixiv/имя художника/ в папке загрузок браузера, откуда их забирает NAS. Работа считается сохранённой только после этого.<br>- Художники обрабатываются от самых старых подписок к новым. Новые подписки после включения обрабатываются сразу.<br>- При открытии pixiv новые работы проверяются, если с последней проверки прошло более 24 часов.<br>- Используются интервалы из настроек «Интервал загрузки» и «Замедлить сканирование».<br>- Загрузка приостанавливается, когда ожидающие файлы достигают 512 МБ.<br>- При обнаружении предупреждения от pixiv функция отключается автоматически.`,
     ],
     _画师自动保存已停止的提示: [
         `自动保存关注的画师：已停止。{}`,

@@ -36,8 +36,12 @@ interface PendingWork {
 
 interface BackupState {
   name: 'state'
-  /** 上次见到的关注列表。用来找出新关注的画师 */
+  /** 上次见到的关注列表（包含非公开关注）。只用来判断关注是否有变化 */
   known: Uint32Array
+  /** 公开关注的画师，从新到旧排列。只保存他们的作品 */
+  publicFollowing?: Uint32Array
+  /** 上次获取公开关注列表的时间（Unix 时间，秒） */
+  publicTime?: number
   /** 新关注的画师，优先处理 */
   priority: number[]
   pending: PendingWork[]
@@ -47,7 +51,7 @@ interface BackupState {
 /** 需要停止本次任务的错误（不是某个作品自身的问题） */
 class StopBackup extends Error {}
 
-/** 自动保存关注的画师的作品。
+/** 自动保存公开关注的画师的作品。
  *
  * 文件先保存到浏览器下载目录里的 temp/pixiv/{画师名}/，由 NAS 取走并确认保存后从那里删除。
  * 所以「文件从下载目录里消失」就表示这个文件已经保存好了。
@@ -152,13 +156,13 @@ class ArtistBackup {
     if (!(await this.waitFollowingList())) {
       return
     }
-    this.syncFollowing()
+    await this.syncFollowing()
 
     /** 本次任务里处理过的画师，不论成功与否都不再处理 */
     const visited = new Set<number>()
     while (this.enabled) {
       if (this.again) {
-        this.syncFollowing()
+        await this.syncFollowing()
       }
       const id = this.nextArtist(visited)
       if (id !== undefined) {
@@ -239,40 +243,81 @@ class ArtistBackup {
     return followingList.following.length > 0
   }
 
-  private syncFollowing() {
+  /** 更新需要处理的画师。
+   *
+   * FollowingList 不区分公开和非公开关注，所以在关注有增加、或者距离上次获取超过 24 小时的时候，单独获取公开关注 */
+  private async syncFollowing() {
     this.again = false
-    this.dueTime = this.getUnixTime() - this.checkInterval
-    const following = followingList.following.map(Number)
-    if (following.length === 0) {
+    const now = this.getUnixTime()
+    this.dueTime = now - this.checkInterval
+    const following = new Set(followingList.following.map(Number))
+    if (following.size === 0) {
       return
     }
-    const known = new Set(this.state.known)
-    const added =
-      known.size === 0 ? [] : following.filter((id) => !known.has(id))
-    const current = new Set(following)
-    this.state.priority = [
-      ...new Set([...added, ...this.state.priority]),
-    ].filter((id) => current.has(id))
-    this.state.known = Uint32Array.from(following)
-    this.saveState()
+
+    const { state } = this
+    const known = new Set(state.known)
+    const old = state.publicFollowing
+    let list = [...(old || [])]
+    const added = known.size > 0 && [...following].some((id) => !known.has(id))
+    if (!old || added || (state.publicTime || 0) <= this.dueTime) {
+      if (added) {
+        // 关注的变化是在发送请求时检测到的，需要等 pixiv 处理完毕
+        await Utils.sleep(3000)
+      }
+      list = await this.getPublicFollowing()
+      state.publicTime = now
+      if (old) {
+        const oldSet = new Set(old)
+        const newArtists = list.filter((id) => !oldSet.has(id))
+        state.priority = [...new Set([...newArtists, ...state.priority])]
+      }
+    }
+
+    // 移除已取消关注的画师
+    list = list.filter((id) => !known.has(id) || following.has(id))
+    const current = new Set(list)
+    state.priority = state.priority.filter((id) => current.has(id))
+    state.publicFollowing = Uint32Array.from(list)
+    state.known = Uint32Array.from(following)
+    await this.saveState()
+  }
+
+  private async getPublicFollowing() {
+    const result: number[] = []
+    const limit = 100
+    for (let offset = 0; ; offset += limit) {
+      await this.waitRequest()
+      const { body } = await API.getFollowingList(
+        store.loggedUserID,
+        'show',
+        '',
+        offset,
+        limit
+      )
+      result.push(...body.users.map((user) => Number(user.userId)))
+      if (body.users.length === 0 || offset + limit >= body.total) {
+        return result
+      }
+    }
   }
 
   /** 关注列表是从新到旧排列的。为了尽早保存关注已久的画师，从末尾（最早的关注）开始处理。
    * 启用此功能之后新关注的画师在 priority 里，会优先处理 */
   private nextArtist(visited: Set<number>) {
-    const { priority, known } = this.state
+    const { priority, publicFollowing } = this.state
     return (
       priority.find((id) => !visited.has(id)) ??
-      known.findLast(
+      publicFollowing?.findLast(
         (id) => !visited.has(id) && this.getRecord(id).checked <= this.dueTime
       )
     )
   }
 
   /** 是否需要中断当前的画师：功能被关闭，或者有新关注的画师需要优先处理 */
-  private interrupted(id: number) {
+  private async interrupted(id: number) {
     if (this.again) {
-      this.syncFollowing()
+      await this.syncFollowing()
     }
     const [first] = this.state.priority
     return !this.enabled || (first !== undefined && first !== id)
@@ -307,7 +352,7 @@ class ArtistBackup {
       (work, index) => index < this.batch || !saved.has(Number(work))
     )
     for (let i = 0; i < target.length; i += this.batch) {
-      if (this.interrupted(id)) {
+      if (await this.interrupted(id)) {
         return false
       }
       const batch = target.slice(i, i + this.batch)
@@ -331,13 +376,16 @@ class ArtistBackup {
         if (oldDate === date) {
           continue
         }
-        if (this.interrupted(id)) {
+        if (await this.interrupted(id)) {
           return false
         }
 
         // 作品被替换过时使用不同的文件名，以保留旧版本
         let title = [...work.title].slice(0, 50).join('')
+        // 文件的日期：首次保存时使用投稿时间，替换后的版本使用更新时间
+        let fileDate = Math.floor(Date.parse(work.createDate) / 1000)
         if (oldDate !== undefined) {
+          fileDate = date
           title += ` (${this.formatDate(work.updateDate)})`
         }
         try {
@@ -345,6 +393,7 @@ class ArtistBackup {
             { artist: id, work: Number(workId), date, files: [] },
             work.userName,
             title,
+            fileDate,
             work.illustType === 2
           )
         } catch (error) {
@@ -373,12 +422,14 @@ class ArtistBackup {
     pending: PendingWork,
     artistName: string,
     title: string,
+    fileDate: number,
     isUgoira: boolean
   ) {
     const id = pending.work.toString()
     const folder = this.safeName(artistName) || pending.artist.toString()
     const save = async (blob: Blob, fileId: string, ext: string) => {
-      const name = `${fileId} - ${this.safeName(title)}.${ext}`
+      // 浏览器不能设置文件的日期，所以用 .t{Unix 时间} 传递给 NAS。NAS 设置日期后会从文件名里移除它
+      const name = `${fileId} - ${this.safeName(title)}.t${fileDate}.${ext}`
       await this.saveFile(blob, `temp/pixiv/${folder}/${name}`, pending)
     }
 
