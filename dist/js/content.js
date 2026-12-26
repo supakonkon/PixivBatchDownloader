@@ -13198,38 +13198,15 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   showOneTimeMsg: () => (/* binding */ showOneTimeMsg)
 /* harmony export */ });
-/* harmony import */ var _Language__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./Language */ "./src/ts/Language.ts");
-/* harmony import */ var _Config__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./Config */ "./src/ts/Config.ts");
-/* harmony import */ var _MsgBox__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./MsgBox */ "./src/ts/MsgBox.ts");
-/* harmony import */ var _setting_Settings__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ./setting/Settings */ "./src/ts/setting/Settings.ts");
-
-
-
-
+/** 在这个 fork 里，不会自动弹出一次性的帮助信息。
+ *
+ * 保留这个模块和它的方法，是为了不修改所有调用它的地方，以减少合并上游更新时的冲突。
+ * 也不会修改对应的设置项，所以已有的设置数据不受影响。 */
 class ShowOneTimeMsg {
-    /** 用 msgBox 显示一次性的提示。显示之后会自动修改设置，以后不再显示 */
-    show(settingKey, msg, title) {
-        if (_setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings[settingKey] === true) {
-            (0,_setting_Settings__WEBPACK_IMPORTED_MODULE_3__.setSetting)(settingKey, false);
-            _MsgBox__WEBPACK_IMPORTED_MODULE_2__.msgBox.show(msg, {
-                title: title ? title : _Config__WEBPACK_IMPORTED_MODULE_1__.Config.appName + ' Help',
-                btn: _Language__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_我知道了'),
-            });
-        }
-    }
-    /** 一次显示多条一次性提示。每条提示按照自己的 key 独立判断，只显示尚未显示过的提示，
-     * 多条提示会合并到一个消息框里显示。全都显示过时不显示 */
-    showList(items, title) {
-        const pending = items.filter((item) => _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings[item.key] === true);
-        if (pending.length === 0) {
-            return;
-        }
-        pending.forEach((item) => (0,_setting_Settings__WEBPACK_IMPORTED_MODULE_3__.setSetting)(item.key, false));
-        _MsgBox__WEBPACK_IMPORTED_MODULE_2__.msgBox.show(pending.map((item) => item.msg).join('<br><br>'), {
-            title: title ? title : _Config__WEBPACK_IMPORTED_MODULE_1__.Config.appName + ' Help',
-            btn: _Language__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_我知道了'),
-        });
-    }
+    /** 上游会用 msgBox 显示一次性的提示。这里不显示 */
+    show(settingKey, msg, title) { }
+    /** 上游会用 msgBox 一次显示多条一次性的提示。这里不显示 */
+    showList(items, title) { }
 }
 const showOneTimeMsg = new ShowOneTimeMsg();
 
@@ -19018,12 +18995,9 @@ class TimedCrawl {
         this.execute();
         _EVT__WEBPACK_IMPORTED_MODULE_4__.EVT.fire('startTimedCrawl');
         const msg = _Language__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_定时抓取已启动的提示', _setting_Settings__WEBPACK_IMPORTED_MODULE_0__.settings.timedCrawlInterval.toString());
-        _MsgBox__WEBPACK_IMPORTED_MODULE_2__.msgBox.show(msg +
-            '<br><br>' +
-            _Language__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_定时抓取的推荐用法') +
-            '<br><br>' +
-            _Language__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_定时抓取已启动的提示2'));
+        // 只在日志里显示提示，不使用消息框
         _Log__WEBPACK_IMPORTED_MODULE_3__.log.success(msg);
+        _Log__WEBPACK_IMPORTED_MODULE_3__.log.log(_Language__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_定时抓取已启动的提示2'));
     }
     execute() {
         this.time = _setting_Settings__WEBPACK_IMPORTED_MODULE_0__.settings.timedCrawlInterval * 60 * 1000;
@@ -22528,9 +22502,8 @@ class CrawlUserList {
         // 输出任务开始时的日志
         _EVT__WEBPACK_IMPORTED_MODULE_2__.EVT.fire('clearLog');
         this.showStartLogs();
-        _MsgBox__WEBPACK_IMPORTED_MODULE_6__.msgBox.show(_Language__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_已恢复抓取用户列表任务'), {
-            title: _Language__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_抓取用户列表'),
-        });
+        // 只在日志里显示提示，不使用消息框
+        _Log__WEBPACK_IMPORTED_MODULE_5__.log.success(_Language__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_已恢复抓取用户列表任务'));
         // 从之前正在处理的那个用户开始
         this.startRun(this.progressIndex);
     }

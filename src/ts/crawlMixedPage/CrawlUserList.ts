@@ -162,9 +162,8 @@ class CrawlUserList {
     EVT.fire('clearLog')
     this.showStartLogs()
 
-    msgBox.show(lang.transl('_已恢复抓取用户列表任务'), {
-      title: lang.transl('_抓取用户列表'),
-    })
+    // 只在日志里显示提示，不使用消息框
+    log.success(lang.transl('_已恢复抓取用户列表任务'))
 
     // 从之前正在处理的那个用户开始
     this.startRun(this.progressIndex)

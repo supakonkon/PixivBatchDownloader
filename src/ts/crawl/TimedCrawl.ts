@@ -66,14 +66,9 @@ class TimedCrawl {
       '_定时抓取已启动的提示',
       settings.timedCrawlInterval.toString()
     )
-    msgBox.show(
-      msg +
-        '<br><br>' +
-        lang.transl('_定时抓取的推荐用法') +
-        '<br><br>' +
-        lang.transl('_定时抓取已启动的提示2')
-    )
+    // 只在日志里显示提示，不使用消息框
     log.success(msg)
+    log.log(lang.transl('_定时抓取已启动的提示2'))
   }
 
   private execute() {

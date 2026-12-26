@@ -1,5 +1,5 @@
 'use strict'
-// 这个 fork 不显示更新说明、赞助提示和推广入口。
+// 这个 fork 不显示更新说明、赞助提示、推广入口，也不自动弹出帮助信息。
 // 合并上游更新时，这些入口很容易被重新带回来，所以在这里检查。
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -50,6 +50,19 @@ test('设置面板里没有赞助、推广、最近更新的入口', () => {
     assert.ok(!help.includes(`'${id}'`), '帮助页面里不应该有 ' + id)
   }
   assert.doesNotMatch(read('setting/SettingsPanelShell.ts'), /sponsor|_赞助/i)
+})
+
+test('一次性的帮助信息不会弹出消息框，也不会修改设置', () => {
+  const { outputText } = ts.transpileModule(read('ShowOneTimeMsg.ts'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  })
+  const exports = {}
+  // 不提供任何依赖：如果这个模块重新开始使用 msgBox 或 setSetting，这里就会报错
+  new Function('exports', 'require', outputText)(exports, (name) => {
+    assert.fail('不应该依赖 ' + name)
+  })
+  exports.showOneTimeMsg.show('tipHowToUse', 'msg')
+  exports.showOneTimeMsg.showList([{ key: 'tipAltSToSelectWork', msg: 'msg' }])
 })
 
 test('保留旧的设置项，以兼容已有的设置数据', () => {
