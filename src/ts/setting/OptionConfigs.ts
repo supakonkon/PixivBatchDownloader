@@ -1045,6 +1045,18 @@ class OptionConfigs {
       searchWords: [],
     },
     {
+      no: 118,
+      nameKey: '_画师自动保存',
+      name: '',
+      categoryLevel1: 'download',
+      categoryLevel2: 'behavior',
+      pinned: false,
+      hideOnPixivision: true,
+      searchWordKeys: [],
+      searchWords: [],
+      addedAt: 1798277428421,
+    },
+    {
       no: 62,
       nameKey: '_管理下载记录',
       name: '',

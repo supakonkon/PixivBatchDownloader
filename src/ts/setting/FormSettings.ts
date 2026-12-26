@@ -182,6 +182,7 @@ class FormSettings {
       'novelSaveAsEPUB',
       'novelSaveAsTXT',
       'showBookmarkPanel',
+      'artistBackup',
     ],
     radio: [
       'widthComparison',

@@ -1,5 +1,6 @@
 import './ManageFollowing'
 import './CheckDownloadCount'
+import './ArtistBackupDownload'
 import {
   DonwloadListData,
   DonwloadSuccessData,

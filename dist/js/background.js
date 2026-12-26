@@ -122,6 +122,92 @@ class Config {
 
 /***/ },
 
+/***/ "./src/ts/serviceWorker/ArtistBackupDownload.ts"
+/*!******************************************************!*\
+  !*** ./src/ts/serviceWorker/ArtistBackupDownload.ts ***!
+  \******************************************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+"use strict";
+__webpack_require__.r(__webpack_exports__);
+/* harmony import */ var webextension_polyfill__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! webextension-polyfill */ "./node_modules/webextension-polyfill/dist/browser-polyfill.js");
+/* harmony import */ var webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default = /*#__PURE__*/__webpack_require__.n(webextension_polyfill__WEBPACK_IMPORTED_MODULE_0__);
+
+/** 当前浏览器会话的标记。浏览器重启后会变化，前台据此判断内存盘里的文件是否可能已经丢失 */
+async function getSession() {
+    const key = 'artistBackupSession';
+    const data = await webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().storage.session.get(key);
+    if (data[key]) {
+        return data[key];
+    }
+    const session = Date.now().toString();
+    await webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().storage.session.set({ [key]: session });
+    return session;
+}
+/** 保存一个文件，等它写入完成后返回下载项的 id */
+async function download(url, filename) {
+    const id = await webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().downloads.download({
+        url,
+        filename,
+        conflictAction: 'overwrite',
+        saveAs: false,
+    });
+    while (true) {
+        const [item] = await webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().downloads.search({ id });
+        if (!item || item.state === 'interrupted') {
+            throw new Error(`download failed: ${item?.error}`);
+        }
+        if (item.state === 'complete') {
+            // 其他扩展程序可能会修改保存位置。位置不对时 NAS 不会取走文件，所以视为失败
+            if (!/[\\/]temp[\\/]pixiv[\\/]/.test(item.filename)) {
+                throw new Error(`unexpected location: ${item.filename}`);
+            }
+            return id;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+}
+/** 检查文件是否还在下载目录里。查询时浏览器会重新检查文件是否存在，结果在下一次查询时体现 */
+async function check(ids) {
+    const files = {};
+    for (const id of ids) {
+        const [item] = await webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().downloads.search({ id });
+        if (!item || item.state !== 'complete') {
+            files[id] = 'lost';
+        }
+        else {
+            files[id] = item.exists ? 'waiting' : 'collected';
+        }
+    }
+    return files;
+}
+// 前台需要得到返回值，而其他模块的 onMessage 监听器会抢先返回 false，所以这里使用 port
+webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().runtime.onConnect.addListener((port) => {
+    if (port.name !== 'artistBackup') {
+        return;
+    }
+    port.onMessage.addListener(async (data) => {
+        const msg = data;
+        let reply;
+        try {
+            const session = await getSession();
+            if (msg.action === 'download') {
+                reply = { session, id: await download(msg.url, msg.filename) };
+            }
+            else {
+                reply = { session, files: await check(msg.ids) };
+            }
+        }
+        catch (error) {
+            reply = { error: error instanceof Error ? error.message : String(error) };
+        }
+        port.postMessage(reply);
+    });
+});
+
+
+/***/ },
+
 /***/ "./src/ts/serviceWorker/CheckDownloadCount.ts"
 /*!****************************************************!*\
   !*** ./src/ts/serviceWorker/CheckDownloadCount.ts ***!
@@ -1909,26 +1995,28 @@ let __webpack_exports__ = {};
 __webpack_require__.r(__webpack_exports__);
 /* harmony import */ var _ManageFollowing__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./ManageFollowing */ "./src/ts/serviceWorker/ManageFollowing.ts");
 /* harmony import */ var _CheckDownloadCount__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./CheckDownloadCount */ "./src/ts/serviceWorker/CheckDownloadCount.ts");
-/* harmony import */ var webextension_polyfill__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! webextension-polyfill */ "./node_modules/webextension-polyfill/dist/browser-polyfill.js");
-/* harmony import */ var webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default = /*#__PURE__*/__webpack_require__.n(webextension_polyfill__WEBPACK_IMPORTED_MODULE_2__);
-/* harmony import */ var _Config__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ../Config */ "./src/ts/Config.ts");
+/* harmony import */ var _ArtistBackupDownload__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./ArtistBackupDownload */ "./src/ts/serviceWorker/ArtistBackupDownload.ts");
+/* harmony import */ var webextension_polyfill__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! webextension-polyfill */ "./node_modules/webextension-polyfill/dist/browser-polyfill.js");
+/* harmony import */ var webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default = /*#__PURE__*/__webpack_require__.n(webextension_polyfill__WEBPACK_IMPORTED_MODULE_3__);
+/* harmony import */ var _Config__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ../Config */ "./src/ts/Config.ts");
+
 
 
 
 
 // 当点击扩展图标时，显示/隐藏下载面板
-webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().action.onClicked.addListener(function (tab) {
+webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().action.onClicked.addListener(function (tab) {
     // 如果在本程序没有权限的页面上点击扩展图标，url 始终是 undefined，此时不发送消息
     if (!tab.url) {
         return;
     }
-    webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().tabs.sendMessage(tab.id, {
+    webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().tabs.sendMessage(tab.id, {
         msg: 'click_icon',
     });
 });
 // 当扩展被安装、被更新、或者浏览器升级时，初始化数据
-webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().runtime.onInstalled.addListener(() => {
-    webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().storage.local.set({ batchNo: {}, idList: {} });
+webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().runtime.onInstalled.addListener(() => {
+    webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().storage.local.set({ batchNo: {}, idList: {} });
 });
 // 存储每个下载任务的数据。浏览器保存文件期间 service worker 可能被回收，所以需要持久化它以便在下载事件触发时恢复。
 let dlData = {};
@@ -1939,14 +2027,14 @@ let idList = {};
 // batchNo、idList 和 dlData 需要持久化存储。浏览器关闭后可以清空它们，因为前台下载任务已经结束。
 // service worker 被回收后会从存储恢复这些数据，既能避免重复建立下载项，也能在浏览器完成下载后向前台回传结果。
 async function setData(data) {
-    return webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().storage.local.set(data);
+    return webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().storage.local.set(data);
 }
 /** 每次 service worker 启动后，恢复下载任务的临时数据 */
 let restoreDownloadDataPromise;
 /** 从持久化存储恢复下载任务的临时数据 */
 function restoreDownloadData() {
     if (!restoreDownloadDataPromise) {
-        restoreDownloadDataPromise = webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().storage.local
+        restoreDownloadDataPromise = webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().storage.local
             .get(['batchNo', 'idList', 'dlData'])
             .then((data) => {
             batchNo = data.batchNo || {};
@@ -1986,7 +2074,7 @@ async function releaseDownloadId(data) {
 function isMsg(msg) {
     return !!msg.msg;
 }
-webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().runtime.onMessage.addListener(async function (msg, sender) {
+webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().runtime.onMessage.addListener(async function (msg, sender) {
     // msg 是 SendToBackEndData 类型，但是 webextension-polyfill 的 msg 是 unknown，
     // 不能直接在上面设置类型为 msg: SendToBackEndData，否则会报错。因此需要使用类型守卫，真麻烦
     if (!isMsg(msg)) {
@@ -2022,7 +2110,7 @@ webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().runtime.onMessage.a
             try {
                 const url = await getFileURL(msg);
                 data.blobURLBack = url.startsWith('blob:') ? url : '';
-                const id = await webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().downloads.download({
+                const id = await webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().downloads.download({
                     url,
                     filename: msg.fileName,
                     conflictAction,
@@ -2038,7 +2126,7 @@ webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().runtime.onMessage.a
                 revokeBlobURL(data.blobURLBack);
                 await releaseDownloadId(data);
                 const runtimeError = error instanceof Error ? error.message : String(error);
-                await webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().tabs
+                await webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().tabs
                     .sendMessage(tabId, {
                     msg: 'download_err',
                     data,
@@ -2060,7 +2148,7 @@ webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().runtime.onMessage.a
         msg.msg === 'save_novel_embedded_image' ||
         msg.msg === 'save_novel_series_file') {
         const _url = await getFileURL(msg);
-        const id = await webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().downloads.download({
+        const id = await webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().downloads.download({
             url: _url,
             filename: msg.fileName,
             conflictAction,
@@ -2091,7 +2179,7 @@ webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().runtime.onMessage.a
             },
             err: '',
         };
-        webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().tabs.sendMessage(tabId, data).catch((error) => {
+        webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().tabs.sendMessage(tabId, data).catch((error) => {
             console.error('回发 downloaded 消息失败', error);
         });
     }
@@ -2135,8 +2223,8 @@ const UUIDRegexp = /[0-9a-z]{8}-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{12}
 // 监听下载变化事件
 // 每个下载会触发两次 onChanged 事件
 // Firefox Android 不支持 downloads API（注册监听器时会抛出 "Not implemented" 错误），所以不注册该监听器
-if (!_Config__WEBPACK_IMPORTED_MODULE_3__.Config.downloadsAPIDisabled) {
-    webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().downloads.onChanged.addListener(async function (detail) {
+if (!_Config__WEBPACK_IMPORTED_MODULE_4__.Config.downloadsAPIDisabled) {
+    webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().downloads.onChanged.addListener(async function (detail) {
         await restoreDownloadData();
         // 根据 detail.id 取出保存的数据
         const _dlData = dlData[detail.id];
@@ -2164,7 +2252,7 @@ if (!_Config__WEBPACK_IMPORTED_MODULE_3__.Config.downloadsAPIDisabled) {
             if (msg) {
                 // 返回信息
                 if (!_dlData.noReply) {
-                    webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().tabs.sendMessage(_dlData.tabId, { msg, data: _dlData, err });
+                    webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().tabs.sendMessage(_dlData.tabId, { msg, data: _dlData, err });
                 }
                 // 吊销前后台生成的 blob URL
                 revokeBlobURL(_dlData?.blobURLFront);
@@ -2182,7 +2270,7 @@ async function clearData() {
     for (const key of Object.keys(idList)) {
         const tabId = parseInt(key);
         try {
-            await webextension_polyfill__WEBPACK_IMPORTED_MODULE_2___default().tabs.get(tabId);
+            await webextension_polyfill__WEBPACK_IMPORTED_MODULE_3___default().tabs.get(tabId);
         }
         catch (error) {
             // 如果建立下载任务的标签页已经不存在，则会触发错误，如：

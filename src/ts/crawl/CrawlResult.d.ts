@@ -578,6 +578,32 @@ export interface BookMarkNewData {
 }
 
 /** 画师列表页的列表数据，不带 tag。一些不需要使用的数据就简化了 */
+/** 某个用户的一些图片作品的概要数据。只列出了会使用的字段 */
+export interface UserImageWorksData {
+  error: boolean
+  message: string
+  body: {
+    works: {
+      [id: string]: {
+        id: string
+        title: string
+        illustType: 0 | 1 | 2
+        userName: string
+        /** 更新时间。画师替换图片后会变化 */
+        updateDate: string
+        isMasked: boolean
+      }
+    }
+  }
+}
+
+/** 插画、漫画里每张图片的 URL */
+export interface ArtworkPagesData {
+  error: boolean
+  message: string
+  body: { urls: { original: string } }[]
+}
+
 export interface UserProfileAllData {
   error: boolean
   message: string

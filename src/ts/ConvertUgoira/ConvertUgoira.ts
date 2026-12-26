@@ -78,13 +78,14 @@ class ConvertUgoira {
     file: Blob,
     info: UgoiraInfo,
     type: 'webm' | 'webp' | 'gif' | 'png',
-    id: number
+    id: number,
+    ignoreDownloadState = false
   ): Promise<Blob> {
     while (true) {
       await Utils.sleep(200)
       // 如果已经停止下载，就不添加这个任务，避免浪费资源
       // 此时不用返回真正的 Blob 对象，因为停止下载时，Download 里也不会执行后续操作了
-      if (!states.downloading) {
+      if (!states.downloading && !ignoreDownloadState) {
         return '' as any
       }
 
@@ -165,10 +166,17 @@ class ConvertUgoira {
     }
   }
 
-  /** 转换成 WebP */
-  public async webp(file: Blob, info: UgoiraInfo, id: number): Promise<Blob> {
+  /** 转换成 WebP
+   * @param ignoreDownloadState 不处于下载状态时也执行转换。画师自动保存功能不使用下载流程，所以需要它
+   */
+  public async webp(
+    file: Blob,
+    info: UgoiraInfo,
+    id: number,
+    ignoreDownloadState = false
+  ): Promise<Blob> {
     try {
-      return await this.start(file, info, 'webp', id)
+      return await this.start(file, info, 'webp', id, ignoreDownloadState)
     } finally {
       this.clearCache(id)
     }

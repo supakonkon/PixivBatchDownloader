@@ -1,0 +1,591 @@
+import browser from 'webextension-polyfill'
+import { API } from '../API'
+import { canRequestInBatch } from '../AccountWarning'
+import { Config } from '../Config'
+import { convertUgoira } from '../ConvertUgoira/ConvertUgoira'
+import { EVT } from '../EVT'
+import { fileNameNormalize } from '../FileNameNormalize'
+import { followingList } from '../FollowingList'
+import { lang } from '../Language'
+import { log } from '../Log'
+import { setSetting, settings } from '../setting/Settings'
+import { states } from '../store/States'
+import { store } from '../store/Store'
+import { IndexedDB } from '../utils/IndexedDB'
+import { Utils } from '../utils/Utils'
+import { ArtistBackupReply, ArtistBackupRequest } from './ArtistBackupType'
+
+/** 一个画师的保存记录 */
+interface ArtistRecord {
+  id: number
+  /** 上次检查完毕的时间（Unix 时间，秒） */
+  checked: number
+  /** 已保存的作品。每个作品占 2 个数字（8 字节）：作品 id、更新时间（Unix 时间，秒） */
+  works: Uint32Array
+}
+
+/** 已经放到下载目录里、正在等待 NAS 取走的作品 */
+interface PendingWork {
+  artist: number
+  work: number
+  date: number
+  files: { id: number; size: number; collected?: boolean }[]
+  /** 有文件丢失了，需要重新下载 */
+  lost?: boolean
+}
+
+interface BackupState {
+  name: 'state'
+  /** 上次见到的关注列表。用来找出新关注的画师 */
+  known: Uint32Array
+  /** 新关注的画师，优先处理 */
+  priority: number[]
+  pending: PendingWork[]
+  session: string
+}
+
+/** 需要停止本次任务的错误（不是某个作品自身的问题） */
+class StopBackup extends Error {}
+
+/** 自动保存关注的画师的作品。
+ *
+ * 文件先保存到浏览器下载目录里的 temp/pixiv/{画师名}/，由 NAS 取走并确认保存后从那里删除。
+ * 所以「文件从下载目录里消失」就表示这个文件已经保存好了。
+ *
+ * 同一时间只有一个标签页执行任务（使用 Web Locks）。该标签页关闭后，由其他标签页或下次打开的页面继续。 */
+class ArtistBackup {
+  constructor() {
+    if (!Utils.isPixiv()) {
+      return
+    }
+
+    // 打开页面、关注列表变化时检查一次
+    window.addEventListener(EVT.list.settingInitialized, () => this.start())
+    window.addEventListener(EVT.list.followingUsersChange, () => this.start())
+    window.addEventListener(EVT.list.pageSwitch, () => this.start())
+    window.addEventListener(EVT.list.settingChange, (ev: CustomEventInit) => {
+      const data = ev.detail.data as any
+      if (data.name === 'artistBackup' && data.value) {
+        this.start()
+      }
+    })
+
+    // 被 pixiv 警告后关闭此功能，避免刷新页面后又继续执行
+    window.addEventListener(EVT.list.accountWarning, () => {
+      if (settings.artistBackup) {
+        setSetting('artistBackup', false)
+        canRequestInBatch('_画师自动保存')
+      }
+    })
+  }
+
+  /** 每次检查同一个画师的间隔（秒） */
+  private readonly checkInterval = 24 * 60 * 60
+  /** 下载目录里等待取走的文件的体积上限 */
+  private readonly maxPendingSize = 512 * 1024 * 1024
+  /** 一次请求多少个作品的概要数据。这也是每次检查时，会检查多少个最新作品有没有被替换 */
+  private readonly batch = 48
+  /** 长时间没有文件被取走时，显示提示 */
+  private readonly stuckTime = 10 * 60 * 1000
+
+  private readonly db = new IndexedDB()
+  private records = new Map<number, ArtistRecord>()
+  private state!: BackupState
+
+  private running = false
+  /** 执行期间又触发了检查 */
+  private again = false
+  /** 本次任务里，上次检查时间早于它的画师需要检查 */
+  private dueTime = 0
+  private lastRequest = 0
+  private lastDownload = 0
+  private lastCheckFiles = 0
+  private lastCollected = 0
+
+  private get enabled() {
+    return (
+      settings.artistBackup &&
+      !!store.loggedUserID &&
+      !states.accountWarning &&
+      // Firefox 和隐私窗口不能直接把 blob URL 交给后台下载，所以不支持
+      !Config.isFirefox &&
+      !Config.sendDataURL
+    )
+  }
+
+  private async start() {
+    if (this.running) {
+      this.again = true
+      return
+    }
+    if (!states.settingInitialized || !this.enabled) {
+      return
+    }
+
+    this.running = true
+    this.again = false
+    let completed = false
+    try {
+      await navigator.locks.request('ppdArtistBackup', () => this.run())
+      completed = true
+    } catch (error) {
+      console.error('画师自动保存已停止', error)
+      if (error instanceof StopBackup && this.enabled) {
+        log.error(
+          lang.transl('_画师自动保存已停止的提示', error.message),
+          'artistBackupError'
+        )
+      }
+    }
+    this.running = false
+    // 任务结束的同时触发了新的检查。出错时不立即重试，等待下一次触发
+    if (completed && this.again) {
+      this.start()
+    }
+  }
+
+  private async run() {
+    if (!this.enabled) {
+      return
+    }
+    await this.load()
+    if (!(await this.waitFollowingList())) {
+      return
+    }
+    this.syncFollowing()
+
+    /** 本次任务里处理过的画师，不论成功与否都不再处理 */
+    const visited = new Set<number>()
+    while (this.enabled) {
+      if (this.again) {
+        this.syncFollowing()
+      }
+      const id = this.nextArtist(visited)
+      if (id !== undefined) {
+        if (await this.backupArtist(id)) {
+          visited.add(id)
+          this.state.priority = this.state.priority.filter((v) => v !== id)
+          await this.saveState()
+        }
+        continue
+      }
+
+      // 全部处理完毕后，等待剩余的文件被取走
+      if (this.state.pending.length === 0) {
+        return
+      }
+      await Utils.sleep(10000)
+      await this.checkFiles()
+    }
+  }
+
+  // ---- 储存的数据 ----
+
+  private async load() {
+    if (!this.db.db) {
+      await this.db.open('ArtistBackup', 1, (db) => {
+        db.createObjectStore('artists', { keyPath: 'id' })
+        db.createObjectStore('state', { keyPath: 'name' })
+      })
+    }
+    const records = (await this.db.getAll('artists')) as ArtistRecord[]
+    this.records = new Map(records.map((record) => [record.id, record]))
+    this.state = ((await this.db.get('state', 'state')) as BackupState) || {
+      name: 'state',
+      known: new Uint32Array(),
+      priority: [],
+      pending: [],
+      session: '',
+    }
+
+    // 浏览器重启过，内存盘可能已被清空，不能把文件消失当作保存成功，所以重新下载
+    const { session } = await this.send({ action: 'check', ids: [] })
+    if (session !== this.state.session) {
+      this.state.session = session!
+      this.state.pending.forEach((work) => (work.lost = true))
+    }
+    this.lastCollected = Date.now()
+    await this.settlePending()
+  }
+
+  private saveState() {
+    return this.db.put('state', this.state)
+  }
+
+  private getUnixTime() {
+    return Math.floor(Date.now() / 1000)
+  }
+
+  private getRecord(id: number) {
+    return this.records.get(id) || { id, checked: 0, works: new Uint32Array() }
+  }
+
+  private async saveRecord(record: ArtistRecord) {
+    this.records.set(record.id, record)
+    await this.db.put('artists', record)
+  }
+
+  // ---- 决定处理哪个画师 ----
+
+  /** 首次使用时更新一次关注列表。之后由 FollowingList 自动更新 */
+  private async waitFollowingList() {
+    if (this.state.known.length === 0) {
+      await followingList.getList()
+      // 新的列表由后台派发，需要稍等
+      for (let i = 0; i < 20 && followingList.following.length === 0; i++) {
+        await Utils.sleep(500)
+      }
+    }
+    return followingList.following.length > 0
+  }
+
+  private syncFollowing() {
+    this.again = false
+    this.dueTime = this.getUnixTime() - this.checkInterval
+    const following = followingList.following.map(Number)
+    if (following.length === 0) {
+      return
+    }
+    const known = new Set(this.state.known)
+    const added =
+      known.size === 0 ? [] : following.filter((id) => !known.has(id))
+    const current = new Set(following)
+    this.state.priority = [
+      ...new Set([...added, ...this.state.priority]),
+    ].filter((id) => current.has(id))
+    this.state.known = Uint32Array.from(following)
+    this.saveState()
+  }
+
+  private nextArtist(visited: Set<number>) {
+    const { priority, known } = this.state
+    return (
+      priority.find((id) => !visited.has(id)) ??
+      known.find(
+        (id) => !visited.has(id) && this.getRecord(id).checked <= this.dueTime
+      )
+    )
+  }
+
+  /** 是否需要中断当前的画师：功能被关闭，或者有新关注的画师需要优先处理 */
+  private interrupted(id: number) {
+    if (this.again) {
+      this.syncFollowing()
+    }
+    const [first] = this.state.priority
+    return !this.enabled || (first !== undefined && first !== id)
+  }
+
+  // ---- 保存作品 ----
+
+  /** 保存一个画师的作品。返回 false 表示被中断，之后需要继续处理 */
+  private async backupArtist(id: number): Promise<boolean> {
+    let ids: string[]
+    try {
+      await this.waitRequest()
+      ids = await API.getUserImageWorkIds(id.toString())
+    } catch (error) {
+      this.checkWorkError(error, `user ${id}`)
+      return true
+    }
+
+    const saved = new Map<number, number>()
+    const { works } = this.getRecord(id)
+    for (let i = 0; i < works.length; i += 2) {
+      saved.set(works[i], works[i + 1])
+    }
+    for (const work of this.state.pending) {
+      if (work.artist === id) {
+        saved.set(work.work, work.date)
+      }
+    }
+
+    // 检查未保存的作品，以及最新的一些作品（它们可能被画师替换了）
+    const target = ids.filter(
+      (work, index) => index < this.batch || !saved.has(Number(work))
+    )
+    for (let i = 0; i < target.length; i += this.batch) {
+      if (this.interrupted(id)) {
+        return false
+      }
+      const batch = target.slice(i, i + this.batch)
+      let list
+      try {
+        await this.waitRequest()
+        list = await API.getUserImageWorks(id.toString(), batch)
+      } catch (error) {
+        this.checkWorkError(error, `user ${id}`)
+        return true
+      }
+
+      for (const workId of batch) {
+        const work = list[workId]
+        // isMasked 表示当前账号没有权限查看这个作品
+        if (!work || work.isMasked) {
+          continue
+        }
+        const date = Math.floor(Date.parse(work.updateDate) / 1000)
+        const oldDate = saved.get(Number(workId))
+        if (oldDate === date) {
+          continue
+        }
+        if (this.interrupted(id)) {
+          return false
+        }
+
+        // 作品被替换过时使用不同的文件名，以保留旧版本
+        let title = [...work.title].slice(0, 50).join('')
+        if (oldDate !== undefined) {
+          title += ` (${this.formatDate(work.updateDate)})`
+        }
+        try {
+          await this.backupWork(
+            { artist: id, work: Number(workId), date, files: [] },
+            work.userName,
+            title,
+            work.illustType === 2
+          )
+        } catch (error) {
+          this.checkWorkError(error, `work ${workId}`)
+        }
+      }
+    }
+
+    // 需要重新读取，因为在此期间可能有作品保存完毕
+    await this.saveRecord({
+      ...this.getRecord(id),
+      checked: this.getUnixTime(),
+    })
+    return true
+  }
+
+  /** 状态码错误等属于这个作品自身的问题，跳过它，下次检查时再试。网络断开等情况则停止任务 */
+  private checkWorkError(error: any, target: string) {
+    if (error instanceof StopBackup || error instanceof TypeError) {
+      throw error
+    }
+    console.error(`画师自动保存跳过 ${target}`, error)
+  }
+
+  private async backupWork(
+    pending: PendingWork,
+    artistName: string,
+    title: string,
+    isUgoira: boolean
+  ) {
+    const id = pending.work.toString()
+    const folder = this.safeName(artistName) || pending.artist.toString()
+    const save = async (blob: Blob, fileId: string, ext: string) => {
+      const name = `${fileId} - ${this.safeName(title)}.${ext}`
+      await this.saveFile(blob, `temp/pixiv/${folder}/${name}`, pending)
+    }
+
+    await this.waitRequest()
+    if (isUgoira) {
+      const meta = await API.getUgoiraMeta(id)
+      const zip = await this.fetchFile(meta.body.originalSrc)
+      const info = { ...meta.body, originalThumbnail: '' }
+      const webp = await convertUgoira.webp(zip, info, pending.work, true)
+      await save(webp, id, 'webp')
+    } else {
+      const { body } = await API.getArtworkPages(id)
+      for (const [index, page] of body.entries()) {
+        const url = page.urls.original
+        const blob = await this.fetchFile(url)
+        const fileId = body.length > 1 ? `${id}_p${index}` : id
+        await save(blob, fileId, Utils.getExtension(url))
+      }
+    }
+
+    this.state.pending.push(pending)
+    await this.settlePending()
+  }
+
+  private safeName(str: string) {
+    if (settings.removeEmoji) {
+      str = Utils.removeEmojis(str)
+    }
+    return Utils.replaceUnsafeStr(str).trim()
+  }
+
+  /** 格式为 20261226-153000 */
+  private formatDate(date: string) {
+    return date.slice(0, 19).replace(/[-:]/g, '').replace('T', '-')
+  }
+
+  private async fetchFile(url: string): Promise<Blob> {
+    for (let retry = 0; ; retry++) {
+      await this.waitDownload()
+      const response = await fetch(url, {
+        cache: retry > 0 ? 'reload' : 'default',
+      })
+      if (response.ok) {
+        const blob = await response.blob()
+        // 计入下载数量，以便 CheckWarningMessage 检查是否被警告
+        states.downloadSuccessCount++
+        return blob
+      }
+      if (retry >= 2 || response.status === 404) {
+        throw { status: response.status }
+      }
+      await Utils.sleep(5000)
+    }
+  }
+
+  private async saveFile(blob: Blob, path: string, pending: PendingWork) {
+    await this.waitSpace(blob.size, pending)
+    const url = URL.createObjectURL(blob)
+    try {
+      const { id } = await this.send({
+        action: 'download',
+        url,
+        filename: fileNameNormalize.handleNormalName(path),
+      })
+      pending.files.push({ id: id!, size: blob.size })
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  }
+
+  // ---- 控制频率 ----
+
+  /** 两次 API 请求之间的间隔。使用“慢速抓取”设置的间隔时间 */
+  private async waitRequest() {
+    await this.waitInterval(this.lastRequest, settings.slowCrawlDelay)
+    this.lastRequest = Date.now()
+  }
+
+  /** 两次下载之间的间隔。使用“下载间隔”设置的时间，但是不受作品数量的限制 */
+  private async waitDownload() {
+    await this.waitInterval(this.lastDownload, settings.downloadInterval * 1000)
+    this.lastDownload = Date.now()
+  }
+
+  private async waitInterval(last: number, interval: number) {
+    // 当用户在这个标签页里抓取或下载时，暂停自动保存
+    while (this.enabled && (states.busy || states.downloading)) {
+      await Utils.sleep(1000)
+    }
+    const time = last + interval - Date.now()
+    if (time > 0) {
+      await Utils.sleep(time)
+    }
+    if (!this.enabled) {
+      throw new StopBackup()
+    }
+  }
+
+  // ---- 确认文件是否已被取走 ----
+
+  /** 如果下载目录里等待取走的文件太多，则等待 */
+  private async waitSpace(size: number, current: PendingWork) {
+    if (Date.now() - this.lastCheckFiles >= 10000) {
+      await this.checkFiles(current)
+    }
+    while (true) {
+      let used = 0
+      for (const work of [...this.state.pending, current]) {
+        for (const file of work.files) {
+          used += file.collected ? 0 : file.size
+        }
+      }
+      if (used === 0 || used + size <= this.maxPendingSize) {
+        return
+      }
+      if (!this.enabled) {
+        throw new StopBackup()
+      }
+      await Utils.sleep(10000)
+      await this.checkFiles(current)
+    }
+  }
+
+  /** current 是正在下载、尚未加入等待列表的作品 */
+  private async checkFiles(current?: PendingWork) {
+    this.lastCheckFiles = Date.now()
+    const works = [...this.state.pending]
+    if (current) {
+      works.push(current)
+    }
+    const waiting = works.flatMap((work) =>
+      work.files.filter((file) => !file.collected).map((file) => file.id)
+    )
+    if (waiting.length === 0) {
+      this.lastCollected = Date.now()
+      return
+    }
+
+    const { files } = await this.send({ action: 'check', ids: waiting })
+    for (const work of works) {
+      for (const file of work.files) {
+        const result = files![file.id]
+        if (result === 'collected') {
+          file.collected = true
+          this.lastCollected = Date.now()
+        } else if (result === 'lost') {
+          work.lost = true
+        }
+      }
+    }
+    if (Date.now() - this.lastCollected > this.stuckTime) {
+      log.warning(lang.transl('_画师自动保存等待取走的提示'), 'artistBackup')
+    }
+    await this.settlePending()
+  }
+
+  /** 所有文件都被取走的作品，记录为已保存；有文件丢失的作品，下次重新下载 */
+  private async settlePending() {
+    const rest: PendingWork[] = []
+    for (const work of this.state.pending) {
+      const record = this.getRecord(work.artist)
+      if (work.lost) {
+        await this.saveRecord({ ...record, checked: 0 })
+      } else if (work.files.every((file) => file.collected)) {
+        await this.saveRecord({
+          ...record,
+          works: this.addWork(record.works, work.work, work.date),
+        })
+      } else {
+        rest.push(work)
+      }
+    }
+    this.state.pending = rest
+    await this.saveState()
+  }
+
+  private addWork(works: Uint32Array, id: number, date: number) {
+    for (let i = 0; i < works.length; i += 2) {
+      if (works[i] === id) {
+        const copy = works.slice()
+        copy[i + 1] = date
+        return copy
+      }
+    }
+    const result = new Uint32Array(works.length + 2)
+    result.set(works)
+    result.set([id, date], works.length)
+    return result
+  }
+
+  // ---- 与后台通信 ----
+
+  private async send(msg: ArtistBackupRequest) {
+    const reply = await new Promise<ArtistBackupReply>((resolve) => {
+      const port = browser.runtime.connect({ name: 'artistBackup' })
+      port.onMessage.addListener((data: unknown) => {
+        resolve(data as ArtistBackupReply)
+        port.disconnect()
+      })
+      port.onDisconnect.addListener(() => {
+        resolve({ error: 'disconnected' })
+      })
+      port.postMessage(msg)
+    })
+    if (reply.error) {
+      throw new StopBackup(reply.error)
+    }
+    return reply
+  }
+}
+
+new ArtistBackup()

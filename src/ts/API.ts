@@ -3,6 +3,8 @@ import {
   BookmarkData,
   UserProfile,
   UserProfileAllData,
+  UserImageWorksData,
+  ArtworkPagesData,
   ArtworkData,
   UgoiraMetaData,
   RecommendData,
@@ -289,6 +291,31 @@ class API {
   ): Promise<UserProfile> {
     const url = `https://www.pixiv.net/ajax/user/${id}?full=${full}`
     return this.fetch(url)
+  }
+
+  /** 获取某个用户的所有图片作品的 id，从新到旧排序。出错时会抛出错误（getUserWorksByType 则会返回空数组） */
+  static async getUserImageWorkIds(id: string): Promise<string[]> {
+    const url = `https://www.pixiv.net/ajax/user/${id}/profile/all`
+    const data = await this.fetch<UserProfileAllData>(url)
+    return Object.keys({ ...data.body.illusts, ...data.body.manga }).sort(
+      (a, b) => Number(b) - Number(a)
+    )
+  }
+
+  /** 获取某个用户的一些图片作品的概要数据。一次最多请求 48 个 */
+  static async getUserImageWorks(
+    id: string,
+    workIds: string[]
+  ): Promise<UserImageWorksData['body']['works']> {
+    const ids = workIds.map((workId) => `ids[]=${workId}`).join('&')
+    const url = `https://www.pixiv.net/ajax/user/${id}/profile/illusts?${ids}&work_category=illustManga&is_first_page=0`
+    const data = await this.fetch<UserImageWorksData>(url)
+    return data.body.works
+  }
+
+  /** 获取插画、漫画里每张图片的 URL */
+  static getArtworkPages(id: string): Promise<ArtworkPagesData> {
+    return this.fetch(`https://www.pixiv.net/ajax/illust/${id}/pages`)
   }
 
   /** 获取某个用户特定类型下的作品 id 列表。

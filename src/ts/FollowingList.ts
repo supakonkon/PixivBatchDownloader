@@ -260,11 +260,12 @@ class FollowingList {
 
   /**检查关注用户的数量，如果数量发生变化则执行全量更新 */
   private async checkNeedUpdate() {
-    // 以下功能依赖关注用户列表：「高亮关注的用户」、「在搜索页面里移除已关注用户的作品」、「来自用户」过滤器
+    // 以下功能依赖关注用户列表：「高亮关注的用户」、「在搜索页面里移除已关注用户的作品」、「来自用户」过滤器、「画师自动保存」
     // 「来自用户」过滤器在两个子选项都勾选时不会过滤任何作品，所以只有未全部勾选时才需要为了它更新关注列表
     if (
       !settings.highlightFollowingUsers &&
       !settings.removeWorksOfFollowedUsersOnSearchPage &&
+      !settings.artistBackup &&
       settings.crawlFollowedUsers &&
       settings.crawlNonFollowedUsers
     ) {

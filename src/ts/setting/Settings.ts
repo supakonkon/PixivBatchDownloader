@@ -617,6 +617,8 @@ interface XzSetting {
   hotkeys: HotkeyMap
   tipHowToCrawlUserWorks: boolean
   tipButtonsOnThumbnail: boolean
+  /** 自动保存关注的画师的作品 */
+  artistBackup: boolean
 }
 
 type SettingKeys = keyof XzSetting
@@ -1335,6 +1337,7 @@ url: {url}`,
     tipMarqueeToExcludeWork: true,
     hotkeys: defaultHotkeys,
     tipHowToCrawlUserWorks: true,
+    artistBackup: false,
   }
 
   private allSettingKeys = Object.keys(this.defaultSettings)
