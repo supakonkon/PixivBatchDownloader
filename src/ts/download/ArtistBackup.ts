@@ -257,11 +257,13 @@ class ArtistBackup {
     this.saveState()
   }
 
+  /** 关注列表是从新到旧排列的。为了尽早保存关注已久的画师，从末尾（最早的关注）开始处理。
+   * 启用此功能之后新关注的画师在 priority 里，会优先处理 */
   private nextArtist(visited: Set<number>) {
     const { priority, known } = this.state
     return (
       priority.find((id) => !visited.has(id)) ??
-      known.find(
+      known.findLast(
         (id) => !visited.has(id) && this.getRecord(id).checked <= this.dueTime
       )
     )
