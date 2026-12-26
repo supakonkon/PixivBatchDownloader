@@ -44,14 +44,10 @@ class SettingsPanelHelp {
       { id: 'wiki', textKey: '_使用手册', iconId: 'book' },
       { id: 'faq', textKey: '_常见问题', iconId: 'help' },
       { id: 'shortcut', textKey: '_快捷键', iconId: 'shortcut' },
-      { id: 'recentUpdates', textKey: '_最近更新', iconId: 'new-2' },
       { id: 'privacyPolicy', textKey: '_隐私政策', iconId: 'privacy-policy' },
-      { id: 'sponsorship', textKey: '_赞助我', iconId: 'heart-line' },
       { id: 'github', textKey: '_github', iconId: 'github' },
       { id: 'discord', textKey: '_Discord', iconId: 'discord' },
       { id: 'qq', textKey: '_QQ群', iconId: 'qq' },
-      { id: 'airport', textKey: '_机场推荐', iconId: 'paper-airplane' },
-      { id: 'fanbox', textKey: '_fanboxDownloader', iconId: 'box-open' },
       { id: 'thirdParty', textKey: '_第三方库', iconId: 'list' },
       { id: 'reset', textKey: '_重新显示帮助', iconId: 'reset' },
     ]
@@ -88,14 +84,10 @@ class SettingsPanelHelp {
     window.addEventListener(EVT.list.langChange, () => {
       this.renderActionVisibility()
     })
-
-    window.addEventListener(EVT.list.hasNewVer, () => {
-      this.actionEls.get('recentUpdates')?.classList.add('hasUpdate')
-    })
   }
 
   private renderActionVisibility() {
-    const onlyShowInZhCN = ['airport', 'qq']
+    const onlyShowInZhCN = ['qq']
     onlyShowInZhCN.forEach((id) => {
       const btn = this.actionEls.get(id)
       if (btn) {
@@ -130,10 +122,6 @@ class SettingsPanelHelp {
         })
         return
 
-      case 'recentUpdates':
-        EVT.fire('showRecentUpdates')
-        return
-
       case 'privacyPolicy':
         msgBox.show(this.getPrivacyPolicyText(), {
           title: lang.transl('_隐私政策'),
@@ -155,24 +143,6 @@ class SettingsPanelHelp {
       case 'qq':
         msgBox.show(lang.transl('_QQ群说明'), {
           title: lang.transl('_QQ群'),
-        })
-        return
-
-      case 'fanbox':
-        msgBox.show(lang.transl('_fanboxDownloader的说明'), {
-          title: 'Pixiv Fanbox Downloader',
-        })
-        return
-
-      case 'airport':
-        msgBox.show(lang.transl('_机场推荐说明'), {
-          title: lang.transl('_机场推荐'),
-        })
-        return
-
-      case 'sponsorship':
-        msgBox.show(lang.transl('_赞助方式提示'), {
-          title: lang.transl('_赞助我'),
         })
         return
 

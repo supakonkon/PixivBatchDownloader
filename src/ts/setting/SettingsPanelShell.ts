@@ -4,7 +4,6 @@ import { BoldKeywords } from '../BoldKeywords'
 import { Config } from '../Config'
 import { EVT } from '../EVT'
 import { lang } from '../Language'
-import { msgBox } from '../MsgBox'
 import { showOneTimeMsg } from '../ShowOneTimeMsg'
 import { theme } from '../Theme'
 import { toast } from '../Toast'
@@ -38,7 +37,7 @@ const navItemConfigs: Record<PageId, NavItemConfig> = {
 // - 语言 class 切换
 // - Alt+X、点击图标开关面板
 // - shell 级别的打开/关闭事件
-// - sponsor 按钮、点击空白关闭等全局事件
+// - 点击空白关闭等全局事件
 class SettingsPanelShell {
   private static shell?: HTMLDivElement
   private static allLangFlag: string[] = []
@@ -101,14 +100,6 @@ class SettingsPanelShell {
                 <use xlink:href="#arrow-up"></use>
               </svg>
             </button>
-
-            <div class="settingsPanel_headerMinor">
-              <button class="centerWrap_top_btn settingsPanel_sponsorBtn" id="settingsPanelSponsor" type="button" data-xztitle="_赞助我">
-                <svg class="icon" aria-hidden="true">
-                  <use xlink:href="#heart-line"></use>
-                </svg>
-              </button>
-            </div>
 
             <div class="settingsPanel_headerClose">
               <button class="centerWrap_top_btn centerWrap_close centerWrap_close_pc" type="button" data-xztitle="_关闭">
@@ -270,14 +261,6 @@ class SettingsPanelShell {
         })
       }
     }
-
-    shell
-      .querySelector('#settingsPanelSponsor')
-      ?.addEventListener('click', () =>
-        msgBox.show(lang.transl('_赞助方式提示'), {
-          title: lang.transl('_赞助我'),
-        })
-      )
 
     window.addEventListener(EVT.list.crawlStart, () => {
       EVT.fire('closeSettingsPanel')
