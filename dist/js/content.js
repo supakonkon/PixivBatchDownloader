@@ -2675,8 +2675,10 @@ class Config {
     static sendDataURL = !this.isFirefox && (webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().extension).inIncognitoContext;
     /**ImageViewer 生成的 li 元素的 className */
     static ImageViewerLI = 'xz-thumb-li';
-    /** 图像作品的默认命名规则 */
-    static defaultNameRuleForArtwork = 'pixiv/{user}-{user_id}/{id}-{title}';
+    /** 图像作品的默认命名规则。直接保存到下载目录里，不建立文件夹 */
+    static defaultNameRuleForArtwork = '{user}-{id}-{title}';
+    /** 上游的默认命名规则。只用于迁移旧设置 */
+    static oldDefaultNameRuleForArtwork = 'pixiv/{user}-{user_id}/{id}-{title}';
     /** 小说的默认命名规则 */
     static defaultNameRuleForNovel = '{follow_artwork}';
     static whatIsNewFlagDefault = 'xuejian&saber';
@@ -27970,7 +27972,12 @@ class ArtistBackup {
     batch = 48;
     /** 长时间没有文件被取走时，显示提示 */
     stuckTime = 10 * 60 * 1000;
-    db = new _utils_IndexedDB__WEBPACK_IMPORTED_MODULE_13__.IndexedDB();
+    /** 记录保存在扩展自己的 storage.local 里。
+     *
+     * 不能保存在 pixiv.net 的 IndexedDB 里：用户清除 Cookie 和网站数据时它会一起被删除，
+     * 导致所有作品（包括用户已经从 NAS 上删掉的）都被重新下载 */
+    stateKey = 'artistBackupState';
+    recordKey = 'artistBackupRecord_';
     records = new Map();
     state;
     running = false;
@@ -28051,20 +28058,29 @@ class ArtistBackup {
     }
     // ---- 储存的数据 ----
     async load() {
-        if (!this.db.db) {
-            await this.db.open('ArtistBackup', 1, (db) => {
-                db.createObjectStore('artists', { keyPath: 'id' });
-                db.createObjectStore('state', { keyPath: 'name' });
-            });
+        let data = await webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().storage.local.get();
+        if (!data[this.stateKey]) {
+            await this.importOldData();
+            data = await webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().storage.local.get();
         }
-        const records = (await this.db.getAll('artists'));
-        this.records = new Map(records.map((record) => [record.id, record]));
-        this.state = (await this.db.get('state', 'state')) || {
-            name: 'state',
-            known: new Uint32Array(),
+        this.records = new Map();
+        for (const [key, value] of Object.entries(data)) {
+            if (key.startsWith(this.recordKey)) {
+                const record = value;
+                this.records.set(record.id, {
+                    ...record,
+                    works: Uint32Array.from(record.works),
+                });
+            }
+        }
+        const state = data[this.stateKey];
+        this.state = {
             priority: [],
             pending: [],
             session: '',
+            ...state,
+            known: Uint32Array.from(state?.known || []),
+            publicFollowing: state?.publicFollowing && Uint32Array.from(state.publicFollowing),
         };
         // 浏览器重启过，内存盘可能已被清空，不能把文件消失当作保存成功，所以重新下载
         const { session } = await this.send({ action: 'check', ids: [] });
@@ -28075,8 +28091,49 @@ class ArtistBackup {
         this.lastCollected = Date.now();
         await this.settlePending();
     }
+    /** 19.7.0s5 及以前，记录保存在 pixiv.net 的 IndexedDB 里。把它们搬到 storage.local。
+     * 一次写入全部数据，所以不会只搬一部分。旧数据库保留不动 */
+    async importOldData() {
+        const name = 'ArtistBackup';
+        const databases = await indexedDB.databases();
+        if (!databases.some((db) => db.name === name)) {
+            return;
+        }
+        const old = new _utils_IndexedDB__WEBPACK_IMPORTED_MODULE_13__.IndexedDB();
+        const db = await old.open(name);
+        try {
+            const state = (await old.get('state', 'state'));
+            if (!state) {
+                return;
+            }
+            const records = (await old.getAll('artists'));
+            const data = {
+                [this.stateKey]: this.packState(state),
+            };
+            for (const record of records) {
+                data[this.recordKey + record.id] = this.packRecord(record);
+            }
+            await webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().storage.local.set(data);
+        }
+        finally {
+            db.close();
+        }
+    }
+    // storage.local 只能保存 JSON，所以需要把 Uint32Array 转换成普通数组
+    packRecord({ id, checked, works }) {
+        return { id, checked, works: [...works] };
+    }
+    packState(state) {
+        return {
+            ...state,
+            known: [...state.known],
+            publicFollowing: state.publicFollowing && [...state.publicFollowing],
+        };
+    }
     saveState() {
-        return this.db.put('state', this.state);
+        return webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().storage.local.set({
+            [this.stateKey]: this.packState(this.state),
+        });
     }
     getUnixTime() {
         return Math.floor(Date.now() / 1000);
@@ -28086,7 +28143,9 @@ class ArtistBackup {
     }
     async saveRecord(record) {
         this.records.set(record.id, record);
-        await this.db.put('artists', record);
+        await webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().storage.local.set({
+            [this.recordKey + record.id]: this.packRecord(record),
+        });
     }
     // ---- 决定处理哪个画师 ----
     /** 首次使用时更新一次关注列表。之后由 FollowingList 自动更新 */
@@ -31812,6 +31871,12 @@ class DownloadRecord {
     }
     /** 传入一个构造好的 Record 对象，添加它的下载记录 */
     async addRecordFromRecord(record) {
+        // 只在使用下载记录的功能启用时才保存。全部关闭时没有任何功能会读取它
+        if (!_setting_Settings__WEBPACK_IMPORTED_MODULE_1__.settings.deduplication &&
+            !_setting_Settings__WEBPACK_IMPORTED_MODULE_1__.settings.DonotCrawlAlreadyDownloadedWorks &&
+            !_setting_Settings__WEBPACK_IMPORTED_MODULE_1__.settings.showBorderOnDownloadedWorks) {
+            return;
+        }
         // 数据库不可用时直接跳过（写不进去，也不应该报错）
         if (!this.IDB.db) {
             return;
@@ -64149,7 +64214,7 @@ class Settings {
         noFolderWhenDownloadMultipleImages: false,
         noFolderWhenNovel: false,
         noSerialNo: true,
-        noSerialNoForSingleImg: false,
+        noSerialNoForSingleImg: true,
         noSerialNoForMultiImg: false,
         setNoSerialNoForUgoira: true,
         setUserNameShow: true,
@@ -64456,6 +64521,28 @@ url: {url}`,
             });
         });
     }
+    /** 如果用户使用的是上游的默认命名规则（保存到文件夹里），就换成这个 fork 的默认规则。
+     *
+     * 迁移后 namingRuleList 里会有新规则，所以只会执行一次，之后用户仍然可以改回旧规则 */
+    migrateNameRule(data) {
+        const oldRule = _Config__WEBPACK_IMPORTED_MODULE_5__.Config.oldDefaultNameRuleForArtwork;
+        const newRule = _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork;
+        const list = data.namingRuleList || [];
+        if (list.includes(newRule)) {
+            return;
+        }
+        data.namingRuleList = [newRule, ...list.filter((rule) => rule !== oldRule)];
+        if (data.userSetName === oldRule) {
+            data.userSetName = newRule;
+            data.noSerialNoForSingleImg = true;
+        }
+        const rules = (data.nameRuleForEachPageType || {});
+        for (const pageType of Object.keys(rules)) {
+            if (rules[pageType] === oldRule) {
+                rules[pageType] = newRule;
+            }
+        }
+    }
     // 读取恢复设置
     restore() {
         let restoreData = _utils_Utils__WEBPACK_IMPORTED_MODULE_2__.Utils.deepCopy(this.defaultSettings);
@@ -64463,6 +64550,7 @@ url: {url}`,
         webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().storage.local.get(_Config__WEBPACK_IMPORTED_MODULE_5__.Config.settingStoreName).then((result) => {
             if (result[_Config__WEBPACK_IMPORTED_MODULE_5__.Config.settingStoreName]) {
                 restoreData = result[_Config__WEBPACK_IMPORTED_MODULE_5__.Config.settingStoreName];
+                this.migrateNameRule(restoreData);
             }
             // 有些设置项的 key 是 PageName（页面类型）。
             // 当我添加了新的页面类型之后，下面的代码会把新的页面类型及其配置添加到旧的设置项里。

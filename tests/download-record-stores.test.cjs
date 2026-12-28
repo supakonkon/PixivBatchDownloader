@@ -72,7 +72,7 @@ function loadDownloadRecord(options = {}) {
   // 这个模块在顶层就 new 了 DownloadRecord()，所以每个依赖都要给一个能用的替身
   const imports = {
     '../EVT': { EVT: { list: new Proxy({}, { get: (_, key) => key }) } },
-    '../setting/Settings': { settings: {} },
+    '../setting/Settings': { settings: { deduplication: true } },
     './DownloadType': {},
     '../utils/IndexedDB': {
       IndexedDB: class {

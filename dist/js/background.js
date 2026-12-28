@@ -81,8 +81,10 @@ class Config {
     static sendDataURL = !this.isFirefox && (webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().extension).inIncognitoContext;
     /**ImageViewer 生成的 li 元素的 className */
     static ImageViewerLI = 'xz-thumb-li';
-    /** 图像作品的默认命名规则 */
-    static defaultNameRuleForArtwork = 'pixiv/{user}-{user_id}/{id}-{title}';
+    /** 图像作品的默认命名规则。直接保存到下载目录里，不建立文件夹 */
+    static defaultNameRuleForArtwork = '{user}-{id}-{title}';
+    /** 上游的默认命名规则。只用于迁移旧设置 */
+    static oldDefaultNameRuleForArtwork = 'pixiv/{user}-{user_id}/{id}-{title}';
     /** 小说的默认命名规则 */
     static defaultNameRuleForNovel = '{follow_artwork}';
     static whatIsNewFlagDefault = 'xuejian&saber';

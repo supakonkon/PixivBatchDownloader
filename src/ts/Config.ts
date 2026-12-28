@@ -67,8 +67,10 @@ class Config {
     !this.isFirefox && browser.extension.inIncognitoContext
   /**ImageViewer 生成的 li 元素的 className */
   static readonly ImageViewerLI = 'xz-thumb-li'
-  /** 图像作品的默认命名规则 */
-  static readonly defaultNameRuleForArtwork =
+  /** 图像作品的默认命名规则。直接保存到下载目录里，不建立文件夹 */
+  static readonly defaultNameRuleForArtwork = '{user}-{id}-{title}'
+  /** 上游的默认命名规则。只用于迁移旧设置 */
+  static readonly oldDefaultNameRuleForArtwork =
     'pixiv/{user}-{user_id}/{id}-{title}'
   /** 小说的默认命名规则 */
   static readonly defaultNameRuleForNovel = '{follow_artwork}'
