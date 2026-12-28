@@ -81,8 +81,12 @@ class Config {
     static sendDataURL = !this.isFirefox && (webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().extension).inIncognitoContext;
     /**ImageViewer 生成的 li 元素的 className */
     static ImageViewerLI = 'xz-thumb-li';
-    /** 图像作品的默认命名规则 */
-    static defaultNameRuleForArtwork = 'pixiv/{user}-{user_id}/{id}-{title}';
+    /** 图像作品的默认命名规则。直接保存到下载目录里，不建立文件夹。
+     *
+     * 单层 [] 是可选片段，不会出现在文件名里，所以要写成 [[{id}]]，结果是 [123] */
+    static defaultNameRuleForArtwork = '{user}-{title} [[{id}]]';
+    /** 上游的默认命名规则。只用于迁移旧设置 */
+    static oldDefaultNameRuleForArtwork = 'pixiv/{user}-{user_id}/{id}-{title}';
     /** 小说的默认命名规则 */
     static defaultNameRuleForNovel = '{follow_artwork}';
     static whatIsNewFlagDefault = 'xuejian&saber';
@@ -145,7 +149,7 @@ async function getSession() {
     return session;
 }
 /** 保存一个文件，等它写入完成后返回下载项的 id */
-async function download(url, filename) {
+async function download(url, filename, folder) {
     const id = await webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().downloads.download({
         url,
         filename,
@@ -159,7 +163,7 @@ async function download(url, filename) {
         }
         if (item.state === 'complete') {
             // 其他扩展程序可能会修改保存位置。位置不对时 NAS 不会取走文件，所以视为失败
-            if (!/[\\/]temp[\\/]pixiv[\\/]/.test(item.filename)) {
+            if (!item.filename.replaceAll('\\', '/').includes(`/${folder}/`)) {
                 throw new Error(`unexpected location: ${item.filename}`);
             }
             return id;
@@ -192,7 +196,10 @@ webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().runtime.onConnect.a
         try {
             const session = await getSession();
             if (msg.action === 'download') {
-                reply = { session, id: await download(msg.url, msg.filename) };
+                reply = {
+                    session,
+                    id: await download(msg.url, msg.filename, msg.folder),
+                };
             }
             else {
                 reply = { session, files: await check(msg.ids) };

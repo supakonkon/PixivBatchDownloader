@@ -241,6 +241,14 @@ class DownloadRecord {
 
   /** 传入一个构造好的 Record 对象，添加它的下载记录 */
   public async addRecordFromRecord(record: DownloadRecordType) {
+    // 只在使用下载记录的功能启用时才保存。全部关闭时没有任何功能会读取它
+    if (
+      !settings.deduplication &&
+      !settings.DonotCrawlAlreadyDownloadedWorks &&
+      !settings.showBorderOnDownloadedWorks
+    ) {
+      return
+    }
     // 数据库不可用时直接跳过（写不进去，也不应该报错）
     if (!this.IDB.db) {
       return

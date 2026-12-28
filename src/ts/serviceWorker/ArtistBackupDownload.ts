@@ -18,7 +18,7 @@ async function getSession() {
 }
 
 /** 保存一个文件，等它写入完成后返回下载项的 id */
-async function download(url: string, filename: string) {
+async function download(url: string, filename: string, folder: string) {
   const id = await browser.downloads.download({
     url,
     filename,
@@ -32,7 +32,7 @@ async function download(url: string, filename: string) {
     }
     if (item.state === 'complete') {
       // 其他扩展程序可能会修改保存位置。位置不对时 NAS 不会取走文件，所以视为失败
-      if (!/[\\/]temp[\\/]pixiv[\\/]/.test(item.filename)) {
+      if (!item.filename.replaceAll('\\', '/').includes(`/${folder}/`)) {
         throw new Error(`unexpected location: ${item.filename}`)
       }
       return id
@@ -66,7 +66,10 @@ browser.runtime.onConnect.addListener((port) => {
     try {
       const session = await getSession()
       if (msg.action === 'download') {
-        reply = { session, id: await download(msg.url, msg.filename) }
+        reply = {
+          session,
+          id: await download(msg.url, msg.filename, msg.folder),
+        }
       } else {
         reply = { session, files: await check(msg.ids) }
       }

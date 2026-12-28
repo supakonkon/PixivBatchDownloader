@@ -619,6 +619,8 @@ interface XzSetting {
   tipButtonsOnThumbnail: boolean
   /** 自动保存关注的画师的作品 */
   artistBackup: boolean
+  /** 自动保存画师的作品时使用的文件夹，位于浏览器的下载目录里 */
+  artistBackupFolder: string
 }
 
 type SettingKeys = keyof XzSetting
@@ -1145,7 +1147,7 @@ class Settings {
     noFolderWhenDownloadMultipleImages: false,
     noFolderWhenNovel: false,
     noSerialNo: true,
-    noSerialNoForSingleImg: false,
+    noSerialNoForSingleImg: true,
     noSerialNoForMultiImg: false,
     setNoSerialNoForUgoira: true,
     setUserNameShow: true,
@@ -1338,6 +1340,7 @@ url: {url}`,
     hotkeys: defaultHotkeys,
     tipHowToCrawlUserWorks: true,
     artistBackup: false,
+    artistBackupFolder: 'temp/pixiv',
   }
 
   private allSettingKeys = Object.keys(this.defaultSettings)
@@ -1479,6 +1482,31 @@ url: {url}`,
     })
   }
 
+  /** 如果用户使用的是上游的默认命名规则（保存到文件夹里），就换成这个 fork 的默认规则。
+   *
+   * 迁移后 namingRuleList 里会有新规则，所以只会执行一次，之后用户仍然可以改回旧规则 */
+  private migrateNameRule(data: XzSetting) {
+    const oldRule = Config.oldDefaultNameRuleForArtwork
+    const newRule = Config.defaultNameRuleForArtwork
+    const list = data.namingRuleList || []
+    if (list.includes(newRule)) {
+      return
+    }
+    data.namingRuleList = [newRule, ...list.filter((rule) => rule !== oldRule)]
+    if (data.userSetName === oldRule) {
+      data.userSetName = newRule
+      data.noSerialNoForSingleImg = true
+    }
+    const rules = (data.nameRuleForEachPageType || {}) as {
+      [pageType: string]: string
+    }
+    for (const pageType of Object.keys(rules)) {
+      if (rules[pageType] === oldRule) {
+        rules[pageType] = newRule
+      }
+    }
+  }
+
   // 读取恢复设置
   private restore() {
     let restoreData = Utils.deepCopy(this.defaultSettings)
@@ -1486,6 +1514,7 @@ url: {url}`,
     browser.storage.local.get(Config.settingStoreName).then((result) => {
       if (result[Config.settingStoreName]) {
         restoreData = result[Config.settingStoreName] as XzSetting
+        this.migrateNameRule(restoreData)
       }
 
       // 有些设置项的 key 是 PageName（页面类型）。
@@ -1677,6 +1706,8 @@ url: {url}`,
     if (loadedJSON.downloadThread === undefined) {
       return msgBox.error(lang.transl('_格式错误'))
     }
+    // 自动保存画师只能由用户在每个浏览器配置文件里手动启用，不随导入的设置改变
+    loadedJSON.artistBackup = this.settings.artistBackup
     // 开始恢复导入的设置
     this.reset(loadedJSON)
     toast.success(lang.transl('_导入成功'))

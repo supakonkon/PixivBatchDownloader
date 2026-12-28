@@ -3,7 +3,7 @@ export type FileState = 'waiting' | 'collected' | 'lost'
 
 /** 前台发送给后台的请求 */
 export type ArtistBackupRequest =
-  | { action: 'download'; url: string; filename: string }
+  | { action: 'download'; url: string; filename: string; folder: string }
   | { action: 'check'; ids: number[] }
 
 /** 后台的返回值 */

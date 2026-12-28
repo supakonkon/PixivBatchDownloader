@@ -35,7 +35,6 @@ interface PendingWork {
 }
 
 interface BackupState {
-  name: 'state'
   /** 上次见到的关注列表（包含非公开关注）。只用来判断关注是否有变化 */
   known: Uint32Array
   /** 公开关注的画师，从新到旧排列。只保存他们的作品 */
@@ -48,12 +47,19 @@ interface BackupState {
   session: string
 }
 
+/** 保存在 storage.local 里的形式 */
+type StoredRecord = Omit<ArtistRecord, 'works'> & { works: number[] }
+type StoredState = Omit<BackupState, 'known' | 'publicFollowing'> & {
+  known: number[]
+  publicFollowing?: number[]
+}
+
 /** 需要停止本次任务的错误（不是某个作品自身的问题） */
 class StopBackup extends Error {}
 
 /** 自动保存公开关注的画师的作品。
  *
- * 文件先保存到浏览器下载目录里的 temp/pixiv/{画师名}/，由 NAS 取走并确认保存后从那里删除。
+ * 文件先保存到浏览器下载目录里的 temp/pixiv/{画师名}/（可以在设置里修改），由 NAS 取走并确认保存后从那里删除。
  * 所以「文件从下载目录里消失」就表示这个文件已经保存好了。
  *
  * 同一时间只有一个标签页执行任务（使用 Web Locks）。该标签页关闭后，由其他标签页或下次打开的页面继续。 */
@@ -92,7 +98,12 @@ class ArtistBackup {
   /** 长时间没有文件被取走时，显示提示 */
   private readonly stuckTime = 10 * 60 * 1000
 
-  private readonly db = new IndexedDB()
+  /** 记录保存在扩展自己的 storage.local 里。
+   *
+   * 不能保存在 pixiv.net 的 IndexedDB 里：用户清除 Cookie 和网站数据时它会一起被删除，
+   * 导致所有作品（包括用户已经从 NAS 上删掉的）都被重新下载 */
+  private readonly stateKey = 'artistBackupState'
+  private readonly recordKey = 'artistBackupRecord_'
   private records = new Map<number, ArtistRecord>()
   private state!: BackupState
 
@@ -105,6 +116,28 @@ class ArtistBackup {
   private lastDownload = 0
   private lastCheckFiles = 0
   private lastCollected = 0
+
+  /** 保存作品的文件夹。NAS 只会从对应的位置取走文件 */
+  private get rootFolder() {
+    const folder = settings.artistBackupFolder.replaceAll('\\', '/')
+    return /[^\/\s]/.test(folder)
+      ? fileNameNormalize.handleNormalName(folder)
+      : 'temp/pixiv'
+  }
+
+  /** 用户启用此功能时，如果当前浏览器配置文件里没有保存记录，就需要用户确认，
+   * 因为这会重新下载所有作品 */
+  public async confirmEnable() {
+    let data = await browser.storage.local.get()
+    if (!data[this.stateKey]) {
+      await this.importOldData()
+      data = await browser.storage.local.get()
+    }
+    return (
+      Object.keys(data).some((key) => key.startsWith(this.recordKey)) ||
+      window.confirm(lang.transl('_启用画师自动保存的确认'))
+    )
+  }
 
   private get enabled() {
     return (
@@ -186,20 +219,31 @@ class ArtistBackup {
   // ---- 储存的数据 ----
 
   private async load() {
-    if (!this.db.db) {
-      await this.db.open('ArtistBackup', 1, (db) => {
-        db.createObjectStore('artists', { keyPath: 'id' })
-        db.createObjectStore('state', { keyPath: 'name' })
-      })
+    let data = await browser.storage.local.get()
+    if (!data[this.stateKey]) {
+      await this.importOldData()
+      data = await browser.storage.local.get()
     }
-    const records = (await this.db.getAll('artists')) as ArtistRecord[]
-    this.records = new Map(records.map((record) => [record.id, record]))
-    this.state = ((await this.db.get('state', 'state')) as BackupState) || {
-      name: 'state',
-      known: new Uint32Array(),
+
+    this.records = new Map()
+    for (const [key, value] of Object.entries(data)) {
+      if (key.startsWith(this.recordKey)) {
+        const record = value as StoredRecord
+        this.records.set(record.id, {
+          ...record,
+          works: Uint32Array.from(record.works),
+        })
+      }
+    }
+    const state = data[this.stateKey] as StoredState | undefined
+    this.state = {
       priority: [],
       pending: [],
       session: '',
+      ...state,
+      known: Uint32Array.from(state?.known || []),
+      publicFollowing:
+        state?.publicFollowing && Uint32Array.from(state.publicFollowing),
     }
 
     // 浏览器重启过，内存盘可能已被清空，不能把文件消失当作保存成功，所以重新下载
@@ -212,8 +256,52 @@ class ArtistBackup {
     await this.settlePending()
   }
 
+  /** 19.7.0s5 及以前，记录保存在 pixiv.net 的 IndexedDB 里。把它们搬到 storage.local。
+   * 一次写入全部数据，所以不会只搬一部分。旧数据库保留不动 */
+  private async importOldData() {
+    const name = 'ArtistBackup'
+    const databases = await indexedDB.databases()
+    if (!databases.some((db) => db.name === name)) {
+      return
+    }
+    const old = new IndexedDB()
+    const db = await old.open(name)
+    try {
+      const state = (await old.get('state', 'state')) as BackupState | null
+      if (!state) {
+        return
+      }
+      const records = (await old.getAll('artists')) as ArtistRecord[]
+      const data: { [key: string]: StoredRecord | StoredState } = {
+        [this.stateKey]: this.packState(state),
+      }
+      for (const record of records) {
+        data[this.recordKey + record.id] = this.packRecord(record)
+      }
+      await browser.storage.local.set(data)
+    } finally {
+      db.close()
+    }
+  }
+
+  // storage.local 只能保存 JSON，所以需要把 Uint32Array 转换成普通数组
+
+  private packRecord({ id, checked, works }: ArtistRecord): StoredRecord {
+    return { id, checked, works: [...works] }
+  }
+
+  private packState(state: BackupState): StoredState {
+    return {
+      ...state,
+      known: [...state.known],
+      publicFollowing: state.publicFollowing && [...state.publicFollowing],
+    }
+  }
+
   private saveState() {
-    return this.db.put('state', this.state)
+    return browser.storage.local.set({
+      [this.stateKey]: this.packState(this.state),
+    })
   }
 
   private getUnixTime() {
@@ -226,7 +314,9 @@ class ArtistBackup {
 
   private async saveRecord(record: ArtistRecord) {
     this.records.set(record.id, record)
-    await this.db.put('artists', record)
+    await browser.storage.local.set({
+      [this.recordKey + record.id]: this.packRecord(record),
+    })
   }
 
   // ---- 决定处理哪个画师 ----
@@ -429,8 +519,8 @@ class ArtistBackup {
     const folder = this.safeName(artistName) || pending.artist.toString()
     const save = async (blob: Blob, fileId: string, ext: string) => {
       // 浏览器不能设置文件的日期，所以用 .t{Unix 时间} 传递给 NAS。NAS 设置日期后会从文件名里移除它
-      const name = `${fileId} - ${this.safeName(title)}.t${fileDate}.${ext}`
-      await this.saveFile(blob, `temp/pixiv/${folder}/${name}`, pending)
+      const name = `${this.safeName(title)}-${fileId}.t${fileDate}.${ext}`
+      await this.saveFile(blob, `${this.rootFolder}/${folder}/${name}`, pending)
     }
 
     await this.waitRequest()
@@ -493,6 +583,7 @@ class ArtistBackup {
         action: 'download',
         url,
         filename: fileNameNormalize.handleNormalName(path),
+        folder: this.rootFolder,
       })
       pending.files.push({ id: id!, size: blob.size })
     } finally {
@@ -641,4 +732,5 @@ class ArtistBackup {
   }
 }
 
-new ArtistBackup()
+const artistBackup = new ArtistBackup()
+export { artistBackup }
