@@ -59,7 +59,7 @@ class StopBackup extends Error {}
 
 /** 自动保存公开关注的画师的作品。
  *
- * 文件先保存到浏览器下载目录里的 temp/pixiv/{画师名}/，由 NAS 取走并确认保存后从那里删除。
+ * 文件先保存到浏览器下载目录里的 temp/pixiv/{画师名}/（可以在设置里修改），由 NAS 取走并确认保存后从那里删除。
  * 所以「文件从下载目录里消失」就表示这个文件已经保存好了。
  *
  * 同一时间只有一个标签页执行任务（使用 Web Locks）。该标签页关闭后，由其他标签页或下次打开的页面继续。 */
@@ -116,6 +116,28 @@ class ArtistBackup {
   private lastDownload = 0
   private lastCheckFiles = 0
   private lastCollected = 0
+
+  /** 保存作品的文件夹。NAS 只会从对应的位置取走文件 */
+  private get rootFolder() {
+    const folder = settings.artistBackupFolder.replaceAll('\\', '/')
+    return /[^\/\s]/.test(folder)
+      ? fileNameNormalize.handleNormalName(folder)
+      : 'temp/pixiv'
+  }
+
+  /** 用户启用此功能时，如果当前浏览器配置文件里没有保存记录，就需要用户确认，
+   * 因为这会重新下载所有作品 */
+  public async confirmEnable() {
+    let data = await browser.storage.local.get()
+    if (!data[this.stateKey]) {
+      await this.importOldData()
+      data = await browser.storage.local.get()
+    }
+    return (
+      Object.keys(data).some((key) => key.startsWith(this.recordKey)) ||
+      window.confirm(lang.transl('_启用画师自动保存的确认'))
+    )
+  }
 
   private get enabled() {
     return (
@@ -497,8 +519,8 @@ class ArtistBackup {
     const folder = this.safeName(artistName) || pending.artist.toString()
     const save = async (blob: Blob, fileId: string, ext: string) => {
       // 浏览器不能设置文件的日期，所以用 .t{Unix 时间} 传递给 NAS。NAS 设置日期后会从文件名里移除它
-      const name = `${fileId} - ${this.safeName(title)}.t${fileDate}.${ext}`
-      await this.saveFile(blob, `temp/pixiv/${folder}/${name}`, pending)
+      const name = `${this.safeName(title)}-${fileId}.t${fileDate}.${ext}`
+      await this.saveFile(blob, `${this.rootFolder}/${folder}/${name}`, pending)
     }
 
     await this.waitRequest()
@@ -561,6 +583,7 @@ class ArtistBackup {
         action: 'download',
         url,
         filename: fileNameNormalize.handleNormalName(path),
+        folder: this.rootFolder,
       })
       pending.files.push({ id: id!, size: blob.size })
     } finally {
@@ -709,4 +732,5 @@ class ArtistBackup {
   }
 }
 
-new ArtistBackup()
+const artistBackup = new ArtistBackup()
+export { artistBackup }

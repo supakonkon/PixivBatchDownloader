@@ -257,4 +257,5 @@ export interface FormType extends HTMLFormElement {
   autoExportSettingsStrategy: RadioNodeList
   autoExportSettingsInterval: HTMLInputElement
   artistBackup: HTMLInputElement
+  artistBackupFolder: HTMLInputElement
 }

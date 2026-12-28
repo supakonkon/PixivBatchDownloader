@@ -619,6 +619,8 @@ interface XzSetting {
   tipButtonsOnThumbnail: boolean
   /** 自动保存关注的画师的作品 */
   artistBackup: boolean
+  /** 自动保存画师的作品时使用的文件夹，位于浏览器的下载目录里 */
+  artistBackupFolder: string
 }
 
 type SettingKeys = keyof XzSetting
@@ -1338,6 +1340,7 @@ url: {url}`,
     hotkeys: defaultHotkeys,
     tipHowToCrawlUserWorks: true,
     artistBackup: false,
+    artistBackupFolder: 'temp/pixiv',
   }
 
   private allSettingKeys = Object.keys(this.defaultSettings)
@@ -1703,6 +1706,8 @@ url: {url}`,
     if (loadedJSON.downloadThread === undefined) {
       return msgBox.error(lang.transl('_格式错误'))
     }
+    // 自动保存画师只能由用户在每个浏览器配置文件里手动启用，不随导入的设置改变
+    loadedJSON.artistBackup = this.settings.artistBackup
     // 开始恢复导入的设置
     this.reset(loadedJSON)
     toast.success(lang.transl('_导入成功'))

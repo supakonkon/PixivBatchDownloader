@@ -1,3 +1,4 @@
+import { artistBackup } from '../download/ArtistBackup'
 import { EVT } from '../EVT'
 import { settings, setSetting, SettingKeys } from './Settings'
 import { FormType } from './FormType'
@@ -241,6 +242,7 @@ class FormSettings {
       'idRangeValueForBookmarkNovelWorks',
       'r18FolderName',
       'saveMetaFolder',
+      'artistBackupFolder',
       'saveDescriptionFolder',
       'sizeMin',
       'sizeMax',
@@ -384,7 +386,15 @@ class FormSettings {
       elArray.push(el as HTMLInputElement)
     }
     elArray.forEach((el) => {
-      el.addEventListener('click', () => {
+      el.addEventListener('click', async () => {
+        if (name === 'artistBackup' && el.checked) {
+          // 确认之前保持关闭状态
+          el.checked = false
+          if (!(await artistBackup.confirmEnable())) {
+            return
+          }
+          el.checked = true
+        }
         setSetting(name, el.checked)
       })
     })
