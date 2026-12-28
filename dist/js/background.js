@@ -87,6 +87,9 @@ class Config {
     static defaultNameRuleForArtwork = '{user}-{title} [[{id}]]';
     /** 上游的默认命名规则。只用于迁移旧设置 */
     static oldDefaultNameRuleForArtwork = 'pixiv/{user}-{user_id}/{id}-{title}';
+    /** 交给 worker-python 处理的文件夹，位于浏览器的下载目录里。
+     * 必须与 worker-python 的 DOWNLOAD_INBOX 是同一个位置 */
+    static downloadInbox = 'temp/pixiv-download';
     /** 小说的默认命名规则 */
     static defaultNameRuleForNovel = '{follow_artwork}';
     static whatIsNewFlagDefault = 'xuejian&saber';

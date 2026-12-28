@@ -86,6 +86,13 @@ class PreviewWork {
   /**是否处于准备显示预览图的阶段。当准备显示时为 true，已显示、以及隐藏预览图时为 fasle */
   private isReadyShow = false
 
+  /** 预览图正在显示时，返回它的作品 id 和图片序号 */
+  public get showing() {
+    return this.show && this.workData
+      ? { id: this.workData.body.id, index: this.index }
+      : undefined
+  }
+
   private get show() {
     return this._show
   }

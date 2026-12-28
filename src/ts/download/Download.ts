@@ -19,6 +19,7 @@ import { makeSingleNovelFile } from './MakeSingleNovelFile'
 import { novelSaveFormat } from './NovelSaveFormat'
 import { Utils } from '../utils/Utils'
 import { Config } from '../Config'
+import { store } from '../store/Store'
 import { msgBox } from '../MsgBox'
 import { states } from '../store/States'
 import { Tools } from '../Tools'
@@ -778,6 +779,15 @@ class Download {
     }, 3000)
   }
 
+  /** 文件先保存到 Config.downloadInbox 里，由 worker-python 转换成 WebP 后放到下载目录里。
+   *
+   * 浏览器不能设置文件的日期，所以用 .t{Unix 时间} 传递投稿时间，worker-python 会从文件名里移除它 */
+  private getInboxPath(fileName: string, id: string) {
+    const date = Date.parse(store.findResult(id)?.date || '')
+    const tag = Number.isNaN(date) ? '' : `.t${Math.floor(date / 1000)}`
+    return `${Config.downloadInbox}/${fileName.replace(/(\.[^.\/]+)$/, `${tag}$1`)}`
+  }
+
   private async sendDownload(
     blob: Blob,
     blobURL: string,
@@ -831,6 +841,7 @@ class Download {
     }
 
     // 发送给浏览器下载
+    sendData.fileName = this.getInboxPath(fileName, id)
     try {
       browser.runtime.sendMessage(sendData)
       EVT.fire('sendBrowserDownload')

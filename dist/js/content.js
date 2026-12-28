@@ -2681,6 +2681,9 @@ class Config {
     static defaultNameRuleForArtwork = '{user}-{title} [[{id}]]';
     /** 上游的默认命名规则。只用于迁移旧设置 */
     static oldDefaultNameRuleForArtwork = 'pixiv/{user}-{user_id}/{id}-{title}';
+    /** 交给 worker-python 处理的文件夹，位于浏览器的下载目录里。
+     * 必须与 worker-python 的 DOWNLOAD_INBOX 是同一个位置 */
+    static downloadInbox = 'temp/pixiv-download';
     /** 小说的默认命名规则 */
     static defaultNameRuleForNovel = '{follow_artwork}';
     static whatIsNewFlagDefault = 'xuejian&saber';
@@ -6510,6 +6513,13 @@ class ImageViewer {
     /** 命令监听器是否已经被注册过。ImageViewer 会被多次 new，
      * 用静态标记避免重复注册 commandCopyWorkInfo 的监听器 */
     static cmdListenerAdded = false;
+    /** 图片查看器正在显示时，返回它的作品 id 和图片序号 */
+    static get showing() {
+        const viewer = ImageViewer.current;
+        return viewer?.show
+            ? { id: viewer.cfg.workId, index: viewer.index }
+            : undefined;
+    }
     // 图片查看器初始化时会获取作品数据
     workData;
     // 图片查看器的一些状态
@@ -9895,6 +9905,12 @@ class PreviewWork {
     _show = false;
     /**是否处于准备显示预览图的阶段。当准备显示时为 true，已显示、以及隐藏预览图时为 fasle */
     isReadyShow = false;
+    /** 预览图正在显示时，返回它的作品 id 和图片序号 */
+    get showing() {
+        return this.show && this.workData
+            ? { id: this.workData.body.id, index: this.index }
+            : undefined;
+    }
     get show() {
         return this._show;
     }
@@ -11322,6 +11338,197 @@ class PreviewWorkDetailInfo {
     }
 }
 new PreviewWorkDetailInfo();
+
+
+/***/ },
+
+/***/ "./src/ts/QuickSaveByKey.ts"
+/*!**********************************!*\
+  !*** ./src/ts/QuickSaveByKey.ts ***!
+  \**********************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+"use strict";
+__webpack_require__.r(__webpack_exports__);
+/* harmony import */ var _EVT__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./EVT */ "./src/ts/EVT.ts");
+/* harmony import */ var _ImageViewer__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./ImageViewer */ "./src/ts/ImageViewer.ts");
+/* harmony import */ var _PageType__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./PageType */ "./src/ts/PageType.ts");
+/* harmony import */ var _PreviewWork__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ./PreviewWork */ "./src/ts/PreviewWork.ts");
+/* harmony import */ var _ShowOriginSizeImage__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ./ShowOriginSizeImage */ "./src/ts/ShowOriginSizeImage.ts");
+/* harmony import */ var _store_States__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ./store/States */ "./src/ts/store/States.ts");
+/* harmony import */ var _store_Store__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ./store/Store */ "./src/ts/store/Store.ts");
+/* harmony import */ var _Tools__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ./Tools */ "./src/ts/Tools.ts");
+
+
+
+
+
+
+
+
+/** 用按键保存图像作品：
+ * - F1：保存鼠标下的作品的所有图片
+ * - Alt + F1：只保存现在显示的这张图片
+ *
+ * 会在鼠标位置显示一个圆环：蓝色表示处理中，绿色表示浏览器已经保存完毕，红色表示失败。
+ * 绿色不代表 NAS 已经转换完毕 */
+class QuickSaveByKey {
+    constructor() {
+        window.addEventListener('mousemove', (ev) => {
+            this.mouse = [ev.clientX, ev.clientY];
+        }, { capture: true, passive: true });
+        window.addEventListener('keydown', (ev) => {
+            if (ev.code !== 'F1' || ev.ctrlKey || ev.shiftKey || ev.metaKey) {
+                return;
+            }
+            // 阻止浏览器打开帮助页面
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            if (!ev.repeat) {
+                this.save(ev.altKey);
+            }
+        }, true);
+        this.bindResultEvents();
+    }
+    mouse;
+    requests = [];
+    /** 本次下载里已经保存的文件的 id */
+    saved = new Set();
+    save(onlyCurrent) {
+        const target = this.getTarget();
+        if (!target) {
+            return;
+        }
+        const { id, index } = target;
+        const request = { id, finish: this.showRing() };
+        this.requests.push(request);
+        const data = {
+            type: 'illusts',
+            id,
+            downloadIndexes: onlyCurrent ? [index] : undefined,
+        };
+        if (!_store_States__WEBPACK_IMPORTED_MODULE_5__.states.busy &&
+            _store_States__WEBPACK_IMPORTED_MODULE_5__.states.quickCrawl &&
+            _store_States__WEBPACK_IMPORTED_MODULE_5__.states.hasUndownloadedCrawlResult) {
+            // 上一个作品抓取完毕、即将自动开始下载。此时直接开始抓取会显示确认窗口，所以排队
+            _store_Store__WEBPACK_IMPORTED_MODULE_6__.store.waitingIdList.push(data);
+        }
+        else {
+            _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.fire('crawlIdList', [data]);
+        }
+        // 没有开始抓取，也没有排队（例如过滤条件有错误）
+        if (!_store_States__WEBPACK_IMPORTED_MODULE_5__.states.busy && !this.isWaiting(id)) {
+            this.finish(request, false);
+        }
+    }
+    /** 优先使用预览图、原图、图片查看器里显示的图片，其次是鼠标下的图片 */
+    getTarget() {
+        return (_ImageViewer__WEBPACK_IMPORTED_MODULE_1__.ImageViewer.showing ||
+            _ShowOriginSizeImage__WEBPACK_IMPORTED_MODULE_4__.showOriginSizeImage.showing ||
+            _PreviewWork__WEBPACK_IMPORTED_MODULE_3__.previewWork.showing ||
+            this.getTargetUnderMouse());
+    }
+    getTargetUnderMouse() {
+        if (!this.mouse) {
+            return;
+        }
+        const els = document.elementsFromPoint(...this.mouse);
+        // 图片网址里含有作品 id 和序号，例如 123_p0_master1200.jpg。动图没有序号
+        for (const el of els) {
+            if (el instanceof HTMLImageElement) {
+                const match = el.src.match(/pximg\.net\/.*\/(\d+)_(?:p(\d+)|ugoira|square|master)/);
+                // 小说封面的网址里也可能有数字，但路径里含有 novel
+                if (match && !el.src.includes('/novel')) {
+                    return { id: match[1], index: Number(match[2] || 0) };
+                }
+            }
+        }
+        // 有些缩略图不是 img 元素
+        for (const el of els) {
+            const thumb = el.closest('.ppd-workThumbnail');
+            if (thumb?.dataset.workid && thumb.dataset.worktype === 'illusts') {
+                return { id: thumb.dataset.workid, index: 0 };
+            }
+        }
+        // 作品页面里的动图是 canvas
+        if (_PageType__WEBPACK_IMPORTED_MODULE_2__.pageType.type === _PageType__WEBPACK_IMPORTED_MODULE_2__.pageType.list.Artwork &&
+            els.some((el) => el instanceof HTMLCanvasElement)) {
+            return { id: _Tools__WEBPACK_IMPORTED_MODULE_7__.Tools.getIllustId(), index: 0 };
+        }
+    }
+    isWaiting(id) {
+        return _store_Store__WEBPACK_IMPORTED_MODULE_6__.store.waitingIdList.some((data) => data.id === id);
+    }
+    finish(request, success) {
+        this.requests = this.requests.filter((item) => item !== request);
+        request.finish(success);
+    }
+    finishWork(id, success) {
+        this.requests
+            .filter((request) => request.id === id && !this.isWaiting(id))
+            .forEach((request) => this.finish(request, success));
+    }
+    bindResultEvents() {
+        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.crawlStart, () => this.saved.clear());
+        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.downloadSuccess, (ev) => {
+            const { id } = ev.detail.data;
+            this.saved.add(id);
+            const workId = Number.parseInt(id).toString();
+            const files = _store_Store__WEBPACK_IMPORTED_MODULE_6__.store.result.filter((result) => result.idNum.toString() === workId);
+            if (files.length > 0 && files.every((file) => this.saved.has(file.id))) {
+                this.finishWork(workId, true);
+            }
+        });
+        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.skipDownload, (ev) => {
+            const { id } = ev.detail.data;
+            this.finishWork(Number.parseInt(id).toString(), false);
+        });
+        // 流程已经结束，剩余的作品没有保存成功。仍在排队的作品除外
+        const endEvents = [
+            _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.downloadComplete,
+            _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.crawlEmpty,
+            _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.downloadPause,
+            _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.downloadStop,
+        ];
+        endEvents.forEach((name) => {
+            window.addEventListener(name, () => {
+                this.requests
+                    .filter((request) => !this.isWaiting(request.id))
+                    .forEach((request) => this.finish(request, false));
+            });
+        });
+    }
+    /** 在鼠标位置显示圆环。返回一个函数，用来显示结果 */
+    showRing() {
+        const [x, y] = this.mouse || [window.innerWidth / 2, window.innerHeight / 2];
+        const ring = document.createElement('div');
+        ring.className = 'ppd-quickSaveRing';
+        Object.assign(ring.style, {
+            position: 'fixed',
+            left: `${x - 50}px`,
+            top: `${y - 50}px`,
+            width: '100px',
+            height: '100px',
+            boxSizing: 'border-box',
+            border: '6px solid #1e90ff',
+            borderRadius: '50%',
+            boxShadow: '0 0 0 2px #fff',
+            pointerEvents: 'none',
+            zIndex: '2147483647',
+        });
+        document.documentElement.append(ring);
+        const busy = ring.animate([{ transform: 'scale(1)' }, { transform: 'scale(0.2)' }], { duration: 500, iterations: Infinity });
+        return (success) => {
+            busy.cancel();
+            ring.style.borderColor = success ? '#22c55e' : '#ef4444';
+            ring.animate([
+                { transform: 'scale(0.3)', opacity: 1 },
+                { transform: 'scale(1.5)', opacity: 0 },
+            ], { duration: 600, fill: 'forwards' }).onfinish = () => ring.remove();
+        };
+    }
+}
+new QuickSaveByKey();
 
 
 /***/ },
@@ -13246,6 +13453,9 @@ const showOneTimeMsg = new ShowOneTimeMsg();
 
 "use strict";
 __webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   showOriginSizeImage: () => (/* binding */ showOriginSizeImage)
+/* harmony export */ });
 /* harmony import */ var _EVT__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./EVT */ "./src/ts/EVT.ts");
 /* harmony import */ var _setting_Settings__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./setting/Settings */ "./src/ts/setting/Settings.ts");
 /* harmony import */ var _utils_Utils__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./utils/Utils */ "./src/ts/utils/Utils.ts");
@@ -13320,6 +13530,12 @@ class ShowOriginSizeImage {
     moveY = 0;
     previewUgoira;
     _show = false;
+    /** 原图正在显示时，返回它的作品 id 和图片序号 */
+    get showing() {
+        return this.show && this.workId
+            ? { id: this.workId, index: this.index }
+            : undefined;
+    }
     get show() {
         return this._show;
     }
@@ -13710,7 +13926,7 @@ class ShowOriginSizeImage {
         _CopyWorkInfo__WEBPACK_IMPORTED_MODULE_8__.copyWorkInfo.receive(idData, this.index);
     }
 }
-new ShowOriginSizeImage();
+const showOriginSizeImage = new ShowOriginSizeImage();
 
 
 /***/ },
@@ -18214,6 +18430,10 @@ class InitPageBase {
             else if (existing.downloadIndexes && i.downloadIndexes) {
                 // 如果该作品 id 已存在，并且之前已经设置了只下载某些 index，则把本次的 index 和之前的 index 进行合并，以便可以下载所有指定的图片
                 existing.downloadIndexes = Array.from(new Set(existing.downloadIndexes.concat(i.downloadIndexes)));
+            }
+            else {
+                // 其中一次要求下载全部图片
+                existing.downloadIndexes = undefined;
             }
         }
         // 如果下载器正忙则把 id 列表添加到等待队列中
@@ -29400,11 +29620,13 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony import */ var _NovelSaveFormat__WEBPACK_IMPORTED_MODULE_11__ = __webpack_require__(/*! ./NovelSaveFormat */ "./src/ts/download/NovelSaveFormat.ts");
 /* harmony import */ var _utils_Utils__WEBPACK_IMPORTED_MODULE_12__ = __webpack_require__(/*! ../utils/Utils */ "./src/ts/utils/Utils.ts");
 /* harmony import */ var _Config__WEBPACK_IMPORTED_MODULE_13__ = __webpack_require__(/*! ../Config */ "./src/ts/Config.ts");
-/* harmony import */ var _MsgBox__WEBPACK_IMPORTED_MODULE_14__ = __webpack_require__(/*! ../MsgBox */ "./src/ts/MsgBox.ts");
-/* harmony import */ var _store_States__WEBPACK_IMPORTED_MODULE_15__ = __webpack_require__(/*! ../store/States */ "./src/ts/store/States.ts");
-/* harmony import */ var _Tools__WEBPACK_IMPORTED_MODULE_16__ = __webpack_require__(/*! ../Tools */ "./src/ts/Tools.ts");
-/* harmony import */ var _DownloadStates__WEBPACK_IMPORTED_MODULE_17__ = __webpack_require__(/*! ./DownloadStates */ "./src/ts/download/DownloadStates.ts");
-/* harmony import */ var _DownloadInterval__WEBPACK_IMPORTED_MODULE_18__ = __webpack_require__(/*! ./DownloadInterval */ "./src/ts/download/DownloadInterval.ts");
+/* harmony import */ var _store_Store__WEBPACK_IMPORTED_MODULE_14__ = __webpack_require__(/*! ../store/Store */ "./src/ts/store/Store.ts");
+/* harmony import */ var _MsgBox__WEBPACK_IMPORTED_MODULE_15__ = __webpack_require__(/*! ../MsgBox */ "./src/ts/MsgBox.ts");
+/* harmony import */ var _store_States__WEBPACK_IMPORTED_MODULE_16__ = __webpack_require__(/*! ../store/States */ "./src/ts/store/States.ts");
+/* harmony import */ var _Tools__WEBPACK_IMPORTED_MODULE_17__ = __webpack_require__(/*! ../Tools */ "./src/ts/Tools.ts");
+/* harmony import */ var _DownloadStates__WEBPACK_IMPORTED_MODULE_18__ = __webpack_require__(/*! ./DownloadStates */ "./src/ts/download/DownloadStates.ts");
+/* harmony import */ var _DownloadInterval__WEBPACK_IMPORTED_MODULE_19__ = __webpack_require__(/*! ./DownloadInterval */ "./src/ts/download/DownloadInterval.ts");
+
 
 
 
@@ -29438,7 +29660,7 @@ class Download {
     skip = false; // 这个下载是否应该被跳过。如果这个文件不符合某些过滤条件就应该跳过它
     error = false; // 在下载过程中是否出现了无法解决的错误
     get cancel() {
-        return this.skip || this.error || !_store_States__WEBPACK_IMPORTED_MODULE_15__.states.downloading;
+        return this.skip || this.error || !_store_States__WEBPACK_IMPORTED_MODULE_16__.states.downloading;
     }
     /** 跳过下载这个文件。可以传入用于提示的文本 */
     skipDownload(data, msg) {
@@ -29446,7 +29668,7 @@ class Download {
         if (msg) {
             _Log__WEBPACK_IMPORTED_MODULE_2__.log.warning('🚫' + msg);
         }
-        if (_store_States__WEBPACK_IMPORTED_MODULE_15__.states.downloading) {
+        if (_store_States__WEBPACK_IMPORTED_MODULE_16__.states.downloading) {
             _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.fire('skipDownload', data);
         }
     }
@@ -29475,7 +29697,7 @@ class Download {
             return this.skipDownload({
                 id: arg.id,
                 reason: 'widthHeight',
-            }, _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_不保存图片因为宽高', _Tools__WEBPACK_IMPORTED_MODULE_16__.Tools.createWorkLink(arg.id)));
+            }, _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_不保存图片因为宽高', _Tools__WEBPACK_IMPORTED_MODULE_17__.Tools.createWorkLink(arg.id)));
         }
         // 检查通过，下载这个文件
         this.download(arg);
@@ -29494,7 +29716,7 @@ class Download {
         // console.log(_fileName)
         // 重置当前下载记录条
         this.setProgressBar(_fileName, 0, 0);
-        await _DownloadInterval__WEBPACK_IMPORTED_MODULE_18__.downloadInterval.wait();
+        await _DownloadInterval__WEBPACK_IMPORTED_MODULE_19__.downloadInterval.wait();
         if (result.type === 3) {
             // 小说文件单独处理，因为它是动态生成的，生成后就可以直接下载，不需要走下面的 Fetch 请求流程
             const blob = await this.getNovelFileURL(result.novelMeta, _fileName);
@@ -29516,7 +29738,7 @@ class Download {
         const useUrl = result[_setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.imageSize] || result.original;
         const extForCheck = _utils_Utils__WEBPACK_IMPORTED_MODULE_12__.Utils.getExtension(useUrl);
         if (!_filter_Filter__WEBPACK_IMPORTED_MODULE_7__.filter.checkImageFormat(result.type, undefined, extForCheck)) {
-            return this.skipDownload({ id: arg.id, type: result.type, reason: 'excludedImageFormat' }, _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_不保存图片因为你排除了这种格式', _Tools__WEBPACK_IMPORTED_MODULE_16__.Tools.createWorkLink(arg.id), extForCheck));
+            return this.skipDownload({ id: arg.id, type: result.type, reason: 'excludedImageFormat' }, _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_不保存图片因为你排除了这种格式', _Tools__WEBPACK_IMPORTED_MODULE_17__.Tools.createWorkLink(arg.id), extForCheck));
         }
         // 检查 url 的扩展名，如果与文件名里的扩展名不同，则重设文件名
         // 常见的情况是：一些图片的原图的扩展名是 .png，但其他尺寸的扩展名是 .jpg。如果用户下载的图片尺寸不是原图，就在这里把扩展名从 .png 改成 .jpg。虽然这个操作不是必须的，但更符合实际情况，也可以减少用户的困惑
@@ -29662,7 +29884,7 @@ class Download {
     }
     /** 当重试达到最大次数时 */
     afterReTryMax(status, fileId) {
-        const errorMsg = _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_作品id无法下载带状态码', _Tools__WEBPACK_IMPORTED_MODULE_16__.Tools.createWorkLink(fileId), status.toString());
+        const errorMsg = _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_作品id无法下载带状态码', _Tools__WEBPACK_IMPORTED_MODULE_17__.Tools.createWorkLink(fileId), status.toString());
         // 发生 404 500 错误时跳过这个作品。因为没有触发 downloadError 事件，所以不会重试下载它
         if (status === 404 || status === 500) {
             _Log__WEBPACK_IMPORTED_MODULE_2__.log.error(errorMsg);
@@ -29824,7 +30046,7 @@ class Download {
                     file = blob || null;
                 }
                 catch (error) {
-                    const msg = _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_动图转换失败的提示', _Tools__WEBPACK_IMPORTED_MODULE_16__.Tools.createWorkLink(result.idNum)) +
+                    const msg = _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_动图转换失败的提示', _Tools__WEBPACK_IMPORTED_MODULE_17__.Tools.createWorkLink(result.idNum)) +
                         '<br>' +
                         _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_格式') +
                         ': ' +
@@ -29884,7 +30106,7 @@ class Download {
         // 如果获取宽高失败，则不进行检查
         if (wh.width === 0 || wh.height === 0) {
             _Log__WEBPACK_IMPORTED_MODULE_2__.log.error(_Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_获取图片的宽高时出现错误') +
-                _Tools__WEBPACK_IMPORTED_MODULE_16__.Tools.createWorkLink(result.id));
+                _Tools__WEBPACK_IMPORTED_MODULE_17__.Tools.createWorkLink(result.id));
             return true;
             // 图片加载失败可能是请求超时，或者图片不存在。这里无法获取到具体原因，所以不直接返回。
             // 如果是 404 错误，在 download 方法中可以处理这个问题
@@ -29904,7 +30126,7 @@ class Download {
                 this.skipDownload({
                     id: result.id,
                     reason: 'size',
-                }, _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_不保存图片因为体积', _Tools__WEBPACK_IMPORTED_MODULE_16__.Tools.createWorkLink(result.id)));
+                }, _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_不保存图片因为体积', _Tools__WEBPACK_IMPORTED_MODULE_17__.Tools.createWorkLink(result.id)));
             }
             return check;
         }
@@ -29919,7 +30141,7 @@ class Download {
             return this.skipDownload({
                 id: result.id,
                 reason: 'color',
-            }, _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_不保存图片因为颜色', _Tools__WEBPACK_IMPORTED_MODULE_16__.Tools.createWorkLink(result.id)));
+            }, _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_不保存图片因为颜色', _Tools__WEBPACK_IMPORTED_MODULE_17__.Tools.createWorkLink(result.id)));
         }
     }
     /** 如果这张图片的宽高与作品里第一张图片的宽高不同，则为其重新生成文件名。此时 {px} 标记的结果与第一张图片不同。 */
@@ -29958,7 +30180,7 @@ class Download {
                 return;
             }
             if (this.downloadStatesIndex === 0 ||
-                _DownloadStates__WEBPACK_IMPORTED_MODULE_17__.downloadStates.states[this.downloadStatesIndex - 1] === 1) {
+                _DownloadStates__WEBPACK_IMPORTED_MODULE_18__.downloadStates.states[this.downloadStatesIndex - 1] === 1) {
                 return;
             }
             await _utils_Utils__WEBPACK_IMPORTED_MODULE_12__.Utils.sleep(50);
@@ -29990,7 +30212,7 @@ class Download {
             // 在 Firefox 浏览器里，无法使用 fetch 来加载缩略图文件，因为缩略图的域名 i.pximg.net 会触发跨域限制
             // 我试了多种方法都无法绕过跨域限制，因为 Firefox 浏览器对 CORS 的检查时机更底层、更早，所以扩展程序里所有修改请求头的方法都无效，不管是使用 declarative_net_request_rules.json 还是 webRequest API、不管是在内容脚本还是 SW 里加载这个文件，都无法绕过 CORS 限制。AI 也解决不了
             // 现在直接从 zip 文件里提取第一张图片来作为缩略图。虽然这张图片的尺寸、体积可能都比最大尺寸的缩略图要小，但总比无法下载缩略图好
-            thumbBlob = await _Tools__WEBPACK_IMPORTED_MODULE_16__.Tools.extractFirstImage(await zipFile.arrayBuffer());
+            thumbBlob = await _Tools__WEBPACK_IMPORTED_MODULE_17__.Tools.extractFirstImage(await zipFile.arrayBuffer());
         }
         else {
             // 其他情况，使用 fetch 加载缩略图文件
@@ -29998,7 +30220,7 @@ class Download {
                 const response = await fetch(thumbURL);
                 if (!response.ok) {
                     // 如果请求成功但是状态码错误，就从 zip 文件里提取第一张图片来作为缩略图
-                    thumbBlob = await _Tools__WEBPACK_IMPORTED_MODULE_16__.Tools.extractFirstImage(await zipFile.arrayBuffer());
+                    thumbBlob = await _Tools__WEBPACK_IMPORTED_MODULE_17__.Tools.extractFirstImage(await zipFile.arrayBuffer());
                 }
                 else {
                     thumbBlob = await response.blob();
@@ -30013,7 +30235,7 @@ class Download {
                 }
                 else {
                     // 如果重试达到最大次数，就不再重试，而是直接从 zip 文件里提取第一张图片来作为缩略图
-                    thumbBlob = await _Tools__WEBPACK_IMPORTED_MODULE_16__.Tools.extractFirstImage(await zipFile.arrayBuffer());
+                    thumbBlob = await _Tools__WEBPACK_IMPORTED_MODULE_17__.Tools.extractFirstImage(await zipFile.arrayBuffer());
                 }
             }
         }
@@ -30028,6 +30250,14 @@ class Download {
         setTimeout(() => {
             URL.revokeObjectURL(thumbBlobURL);
         }, 3000);
+    }
+    /** 文件先保存到 Config.downloadInbox 里，由 worker-python 转换成 WebP 后放到下载目录里。
+     *
+     * 浏览器不能设置文件的日期，所以用 .t{Unix 时间} 传递投稿时间，worker-python 会从文件名里移除它 */
+    getInboxPath(fileName, id) {
+        const date = Date.parse(_store_Store__WEBPACK_IMPORTED_MODULE_14__.store.findResult(id)?.date || '');
+        const tag = Number.isNaN(date) ? '' : `.t${Math.floor(date / 1000)}`;
+        return `${_Config__WEBPACK_IMPORTED_MODULE_13__.Config.downloadInbox}/${fileName.replace(/(\.[^.\/]+)$/, `${tag}$1`)}`;
     }
     async sendDownload(blob, blobURL, fileName, id, taskBatch, reply = true) {
         // 如果任务已停止，就不再下载这个文件
@@ -30071,6 +30301,7 @@ class Download {
             return;
         }
         // 发送给浏览器下载
+        sendData.fileName = this.getInboxPath(fileName, id);
         try {
             webextension_polyfill__WEBPACK_IMPORTED_MODULE_0___default().runtime.sendMessage(sendData);
             _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.fire('sendBrowserDownload');
@@ -30080,12 +30311,12 @@ class Download {
             if (error.message.includes('Extension context invalidated')) {
                 msg = msg.replace('{}', _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_扩展程序已更新'));
                 _Log__WEBPACK_IMPORTED_MODULE_2__.log.error(msg);
-                _MsgBox__WEBPACK_IMPORTED_MODULE_14__.msgBox.error(msg);
+                _MsgBox__WEBPACK_IMPORTED_MODULE_15__.msgBox.error(msg);
                 return;
             }
             msg = msg.replace('{}', _Language__WEBPACK_IMPORTED_MODULE_3__.lang.transl('_未知错误'));
             _Log__WEBPACK_IMPORTED_MODULE_2__.log.error(msg);
-            _MsgBox__WEBPACK_IMPORTED_MODULE_14__.msgBox.error(msg);
+            _MsgBox__WEBPACK_IMPORTED_MODULE_15__.msgBox.error(msg);
         }
     }
 }
@@ -91197,7 +91428,8 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony import */ var _CheckUnsupportBrowser__WEBPACK_IMPORTED_MODULE_44__ = __webpack_require__(/*! ./CheckUnsupportBrowser */ "./src/ts/CheckUnsupportBrowser.ts");
 /* harmony import */ var _ShowNotification__WEBPACK_IMPORTED_MODULE_45__ = __webpack_require__(/*! ./ShowNotification */ "./src/ts/ShowNotification.ts");
 /* harmony import */ var _HotkeyListener__WEBPACK_IMPORTED_MODULE_46__ = __webpack_require__(/*! ./HotkeyListener */ "./src/ts/HotkeyListener.ts");
-/* harmony import */ var _setting_HotkeyEditor__WEBPACK_IMPORTED_MODULE_47__ = __webpack_require__(/*! ./setting/HotkeyEditor */ "./src/ts/setting/HotkeyEditor.ts");
+/* harmony import */ var _QuickSaveByKey__WEBPACK_IMPORTED_MODULE_47__ = __webpack_require__(/*! ./QuickSaveByKey */ "./src/ts/QuickSaveByKey.ts");
+/* harmony import */ var _setting_HotkeyEditor__WEBPACK_IMPORTED_MODULE_48__ = __webpack_require__(/*! ./setting/HotkeyEditor */ "./src/ts/setting/HotkeyEditor.ts");
 /*
  * project: Powerful Pixiv Downloader
  * author:  xuejianxianzun; 雪见仙尊
@@ -91207,6 +91439,7 @@ __webpack_require__.r(__webpack_exports__);
  * Wiki:    https://xuejianxianzun.github.io/PBDWiki
  * Website: https://pixiv.download/
  */
+
 
 
 

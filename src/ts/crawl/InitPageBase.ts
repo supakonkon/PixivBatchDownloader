@@ -314,6 +314,9 @@ abstract class InitPageBase {
         existing.downloadIndexes = Array.from(
           new Set(existing.downloadIndexes.concat(i.downloadIndexes))
         )
+      } else {
+        // 其中一次要求下载全部图片
+        existing.downloadIndexes = undefined
       }
     }
 
