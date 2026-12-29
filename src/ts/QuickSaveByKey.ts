@@ -21,8 +21,8 @@ interface Request {
 }
 
 /** 用按键保存图像作品：
- * - F1：保存鼠标下的作品的所有图片
- * - Alt + F1：只保存现在显示的这张图片
+ * - F2：保存鼠标下的作品的所有图片
+ * - Alt + F2：只保存现在显示的这张图片
  *
  * 会在鼠标位置显示一个圆环：蓝色表示处理中，绿色表示浏览器已经保存完毕，红色表示失败。
  * 绿色不代表 NAS 已经转换完毕 */
@@ -39,10 +39,9 @@ class QuickSaveByKey {
     window.addEventListener(
       'keydown',
       (ev) => {
-        if (ev.code !== 'F1' || ev.ctrlKey || ev.shiftKey || ev.metaKey) {
+        if (ev.code !== 'F2' || ev.ctrlKey || ev.shiftKey || ev.metaKey) {
           return
         }
-        // 阻止浏览器打开帮助页面
         ev.preventDefault()
         ev.stopImmediatePropagation()
         if (!ev.repeat) {
