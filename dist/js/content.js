@@ -28139,8 +28139,10 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony import */ var _setting_Settings__WEBPACK_IMPORTED_MODULE_10__ = __webpack_require__(/*! ../setting/Settings */ "./src/ts/setting/Settings.ts");
 /* harmony import */ var _store_States__WEBPACK_IMPORTED_MODULE_11__ = __webpack_require__(/*! ../store/States */ "./src/ts/store/States.ts");
 /* harmony import */ var _store_Store__WEBPACK_IMPORTED_MODULE_12__ = __webpack_require__(/*! ../store/Store */ "./src/ts/store/Store.ts");
-/* harmony import */ var _utils_IndexedDB__WEBPACK_IMPORTED_MODULE_13__ = __webpack_require__(/*! ../utils/IndexedDB */ "./src/ts/utils/IndexedDB.ts");
-/* harmony import */ var _utils_Utils__WEBPACK_IMPORTED_MODULE_14__ = __webpack_require__(/*! ../utils/Utils */ "./src/ts/utils/Utils.ts");
+/* harmony import */ var _Tools__WEBPACK_IMPORTED_MODULE_13__ = __webpack_require__(/*! ../Tools */ "./src/ts/Tools.ts");
+/* harmony import */ var _utils_IndexedDB__WEBPACK_IMPORTED_MODULE_14__ = __webpack_require__(/*! ../utils/IndexedDB */ "./src/ts/utils/IndexedDB.ts");
+/* harmony import */ var _utils_Utils__WEBPACK_IMPORTED_MODULE_15__ = __webpack_require__(/*! ../utils/Utils */ "./src/ts/utils/Utils.ts");
+
 
 
 
@@ -28167,7 +28169,7 @@ class StopBackup extends Error {
  * 同一时间只有一个标签页执行任务（使用 Web Locks）。该标签页关闭后，由其他标签页或下次打开的页面继续。 */
 class ArtistBackup {
     constructor() {
-        if (!_utils_Utils__WEBPACK_IMPORTED_MODULE_14__.Utils.isPixiv()) {
+        if (!_utils_Utils__WEBPACK_IMPORTED_MODULE_15__.Utils.isPixiv()) {
             return;
         }
         // 打开页面、关注列表变化时检查一次
@@ -28194,6 +28196,8 @@ class ArtistBackup {
     maxPendingSize = 512 * 1024 * 1024;
     /** 一次请求多少个作品的概要数据。这也是每次检查时，会检查多少个最新作品有没有被替换 */
     batch = 48;
+    /** 根据多少个最新作品判断是否为 AI 画师 */
+    aiCheckCount = 10;
     /** 长时间没有文件被取走时，显示提示 */
     stuckTime = 10 * 60 * 1000;
     /** 记录保存在扩展自己的 storage.local 里。
@@ -28219,6 +28223,11 @@ class ArtistBackup {
         return /[^\/\s]/.test(folder)
             ? _FileNameNormalize__WEBPACK_IMPORTED_MODULE_6__.fileNameNormalize.handleNormalName(folder)
             : 'temp/pixiv';
+    }
+    /** AI 画师的文件夹在 rootFolder 旁边，名称以 -ai 结尾 */
+    getArtistFolder(artist, name) {
+        const root = this.rootFolder + (this.getRecord(artist).ai ? '-ai' : '');
+        return { root, path: `${root}/${this.safeName(name) || artist}` };
     }
     /** 用户启用此功能时，如果当前浏览器配置文件里没有保存记录，就需要用户确认，
      * 因为这会重新下载所有作品 */
@@ -28294,7 +28303,7 @@ class ArtistBackup {
             if (this.state.pending.length === 0) {
                 return;
             }
-            await _utils_Utils__WEBPACK_IMPORTED_MODULE_14__.Utils.sleep(10000);
+            await _utils_Utils__WEBPACK_IMPORTED_MODULE_15__.Utils.sleep(10000);
             await this.checkFiles();
         }
     }
@@ -28341,7 +28350,7 @@ class ArtistBackup {
         if (!databases.some((db) => db.name === name)) {
             return;
         }
-        const old = new _utils_IndexedDB__WEBPACK_IMPORTED_MODULE_13__.IndexedDB();
+        const old = new _utils_IndexedDB__WEBPACK_IMPORTED_MODULE_14__.IndexedDB();
         const db = await old.open(name);
         try {
             const state = (await old.get('state', 'state'));
@@ -28362,8 +28371,8 @@ class ArtistBackup {
         }
     }
     // storage.local 只能保存 JSON，所以需要把 Uint32Array 转换成普通数组
-    packRecord({ id, checked, works }) {
-        return { id, checked, works: [...works] };
+    packRecord(record) {
+        return { ...record, works: [...record.works] };
     }
     packState(state) {
         return {
@@ -28396,7 +28405,7 @@ class ArtistBackup {
             await _FollowingList__WEBPACK_IMPORTED_MODULE_7__.followingList.getList();
             // 新的列表由后台派发，需要稍等
             for (let i = 0; i < 20 && _FollowingList__WEBPACK_IMPORTED_MODULE_7__.followingList.following.length === 0; i++) {
-                await _utils_Utils__WEBPACK_IMPORTED_MODULE_14__.Utils.sleep(500);
+                await _utils_Utils__WEBPACK_IMPORTED_MODULE_15__.Utils.sleep(500);
             }
         }
         return _FollowingList__WEBPACK_IMPORTED_MODULE_7__.followingList.following.length > 0;
@@ -28420,7 +28429,7 @@ class ArtistBackup {
         if (!old || added || (state.publicTime || 0) <= this.dueTime) {
             if (added) {
                 // 关注的变化是在发送请求时检测到的，需要等 pixiv 处理完毕
-                await _utils_Utils__WEBPACK_IMPORTED_MODULE_14__.Utils.sleep(3000);
+                await _utils_Utils__WEBPACK_IMPORTED_MODULE_15__.Utils.sleep(3000);
             }
             list = await this.getPublicFollowing();
             state.publicTime = now;
@@ -28503,6 +28512,9 @@ class ArtistBackup {
                 this.checkWorkError(error, `user ${id}`);
                 return true;
             }
+            if (i === 0) {
+                await this.checkAI(id, ids, list);
+            }
             for (const workId of batch) {
                 const work = list[workId];
                 // isMasked 表示当前账号没有权限查看这个作品
@@ -28547,13 +28559,41 @@ class ArtistBackup {
         }
         console.error(`画师自动保存跳过 ${target}`, error);
     }
+    /** 最新的 10 个作品里，超过一半是 AI 生成的画师，视为 AI 画师 */
+    async checkAI(id, ids, list) {
+        const works = ids
+            .slice(0, this.aiCheckCount)
+            .map((workId) => list[workId])
+            .filter((work) => work && !work.isMasked);
+        if (works.length === 0) {
+            return;
+        }
+        if (this.getRecord(id).ai === undefined) {
+            const count = works.filter((work) => work.aiType === 2 || _Tools__WEBPACK_IMPORTED_MODULE_13__.Tools.checkAIFromTags(work.tags || [])).length;
+            await this.saveRecord({
+                ...this.getRecord(id),
+                ai: count > works.length / 2,
+            });
+        }
+        // 以前保存的作品也要移动。NAS 根据文件名里的作品 id 查找它们
+        const { ai, moved } = this.getRecord(id);
+        const sent = this.state.pending.some((work) => work.artist === id && work.work === 0);
+        if (ai && !moved && !sent) {
+            const { root, path } = this.getArtistFolder(id, works[0].userName);
+            const pending = { artist: id, work: 0, date: 0, files: [] };
+            const blob = new Blob([ids.join('\n')], { type: 'text/plain' });
+            await this.saveFile(blob, `${path}/_move-${id}.txt`, root, pending);
+            this.state.pending.push(pending);
+            await this.saveState();
+        }
+    }
     async backupWork(pending, artistName, title, fileDate, isUgoira) {
         const id = pending.work.toString();
-        const folder = this.safeName(artistName) || pending.artist.toString();
+        const { root, path } = this.getArtistFolder(pending.artist, artistName);
         const save = async (blob, fileId, ext) => {
             // 浏览器不能设置文件的日期，所以用 .t{Unix 时间} 传递给 NAS。NAS 设置日期后会从文件名里移除它
             const name = `${this.safeName(title)}-${fileId}.t${fileDate}.${ext}`;
-            await this.saveFile(blob, `${this.rootFolder}/${folder}/${name}`, pending);
+            await this.saveFile(blob, `${path}/${name}`, root, pending);
         };
         await this.waitRequest();
         if (isUgoira) {
@@ -28569,7 +28609,7 @@ class ArtistBackup {
                 const url = page.urls.original;
                 const blob = await this.fetchFile(url);
                 const fileId = body.length > 1 ? `${id}_p${index}` : id;
-                await save(blob, fileId, _utils_Utils__WEBPACK_IMPORTED_MODULE_14__.Utils.getExtension(url));
+                await save(blob, fileId, _utils_Utils__WEBPACK_IMPORTED_MODULE_15__.Utils.getExtension(url));
             }
         }
         this.state.pending.push(pending);
@@ -28577,9 +28617,9 @@ class ArtistBackup {
     }
     safeName(str) {
         if (_setting_Settings__WEBPACK_IMPORTED_MODULE_10__.settings.removeEmoji) {
-            str = _utils_Utils__WEBPACK_IMPORTED_MODULE_14__.Utils.removeEmojis(str);
+            str = _utils_Utils__WEBPACK_IMPORTED_MODULE_15__.Utils.removeEmojis(str);
         }
-        return _utils_Utils__WEBPACK_IMPORTED_MODULE_14__.Utils.replaceUnsafeStr(str).trim();
+        return _utils_Utils__WEBPACK_IMPORTED_MODULE_15__.Utils.replaceUnsafeStr(str).trim();
     }
     /** 格式为 20261226-153000 */
     formatDate(date) {
@@ -28600,10 +28640,11 @@ class ArtistBackup {
             if (retry >= 2 || response.status === 404) {
                 throw { status: response.status };
             }
-            await _utils_Utils__WEBPACK_IMPORTED_MODULE_14__.Utils.sleep(5000);
+            await _utils_Utils__WEBPACK_IMPORTED_MODULE_15__.Utils.sleep(5000);
         }
     }
-    async saveFile(blob, path, pending) {
+    /** root 是 path 开头的文件夹，后台用它检查保存位置 */
+    async saveFile(blob, path, root, pending) {
         await this.waitSpace(blob.size, pending);
         const url = URL.createObjectURL(blob);
         try {
@@ -28611,7 +28652,7 @@ class ArtistBackup {
                 action: 'download',
                 url,
                 filename: _FileNameNormalize__WEBPACK_IMPORTED_MODULE_6__.fileNameNormalize.handleNormalName(path),
-                folder: this.rootFolder,
+                folder: root,
             });
             pending.files.push({ id: id, size: blob.size });
         }
@@ -28633,11 +28674,11 @@ class ArtistBackup {
     async waitInterval(last, interval) {
         // 当用户在这个标签页里抓取或下载时，暂停自动保存
         while (this.enabled && (_store_States__WEBPACK_IMPORTED_MODULE_11__.states.busy || _store_States__WEBPACK_IMPORTED_MODULE_11__.states.downloading)) {
-            await _utils_Utils__WEBPACK_IMPORTED_MODULE_14__.Utils.sleep(1000);
+            await _utils_Utils__WEBPACK_IMPORTED_MODULE_15__.Utils.sleep(1000);
         }
         const time = last + interval - Date.now();
         if (time > 0) {
-            await _utils_Utils__WEBPACK_IMPORTED_MODULE_14__.Utils.sleep(time);
+            await _utils_Utils__WEBPACK_IMPORTED_MODULE_15__.Utils.sleep(time);
         }
         if (!this.enabled) {
             throw new StopBackup();
@@ -28662,7 +28703,7 @@ class ArtistBackup {
             if (!this.enabled) {
                 throw new StopBackup();
             }
-            await _utils_Utils__WEBPACK_IMPORTED_MODULE_14__.Utils.sleep(10000);
+            await _utils_Utils__WEBPACK_IMPORTED_MODULE_15__.Utils.sleep(10000);
             await this.checkFiles(current);
         }
     }
@@ -28705,10 +28746,12 @@ class ArtistBackup {
                 await this.saveRecord({ ...record, checked: 0 });
             }
             else if (work.files.every((file) => file.collected)) {
-                await this.saveRecord({
-                    ...record,
-                    works: this.addWork(record.works, work.work, work.date),
-                });
+                await this.saveRecord(work.work === 0
+                    ? { ...record, moved: true }
+                    : {
+                        ...record,
+                        works: this.addWork(record.works, work.work, work.date),
+                    });
             }
             else {
                 rest.push(work);
@@ -64595,7 +64638,8 @@ url: {url}`,
         skipNovelsInSeriesWhenAutoMerge: true,
         seriesNovelNameRule: 'novel series/{page_tag}/{series_title}-{series_id}-{user}-{part}-{tags}.{ext}',
         filterSearchResults: false,
-        logVisibleDefault: 'show',
+        logVisibleDefault: 'hide',
+        logHideMigrated: true,
         tipCloseAskFileSaveLocation: true,
         tipPinOption: true,
         tipCloseAskFileSaveLocationOnce: true,
@@ -64842,6 +64886,11 @@ url: {url}`,
             if (result[_Config__WEBPACK_IMPORTED_MODULE_5__.Config.settingStoreName]) {
                 restoreData = result[_Config__WEBPACK_IMPORTED_MODULE_5__.Config.settingStoreName];
                 this.migrateNameRule(restoreData);
+                // 日志区域默认隐藏。只修改一次，之后用户仍然可以改为显示
+                if (!restoreData.logHideMigrated) {
+                    restoreData.logVisibleDefault = 'hide';
+                    restoreData.logHideMigrated = true;
+                }
             }
             // 有些设置项的 key 是 PageName（页面类型）。
             // 当我添加了新的页面类型之后，下面的代码会把新的页面类型及其配置添加到旧的设置项里。

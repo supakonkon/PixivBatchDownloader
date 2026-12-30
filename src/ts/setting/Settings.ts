@@ -565,6 +565,8 @@ interface XzSetting {
   seriesNovelNameRule: string
   filterSearchResults: boolean
   logVisibleDefault: 'show' | 'hide'
+  /** 是否已经把以前保存的 logVisibleDefault 改为 hide */
+  logHideMigrated: boolean
   tipPinOption: boolean
   tipCloseAskFileSaveLocation: boolean
   tipCloseAskFileSaveLocationOnce: boolean
@@ -1239,7 +1241,8 @@ url: {url}`,
     seriesNovelNameRule:
       'novel series/{page_tag}/{series_title}-{series_id}-{user}-{part}-{tags}.{ext}',
     filterSearchResults: false,
-    logVisibleDefault: 'show',
+    logVisibleDefault: 'hide',
+    logHideMigrated: true,
     tipCloseAskFileSaveLocation: true,
     tipPinOption: true,
     tipCloseAskFileSaveLocationOnce: true,
@@ -1515,6 +1518,11 @@ url: {url}`,
       if (result[Config.settingStoreName]) {
         restoreData = result[Config.settingStoreName] as XzSetting
         this.migrateNameRule(restoreData)
+        // 日志区域默认隐藏。只修改一次，之后用户仍然可以改为显示
+        if (!restoreData.logHideMigrated) {
+          restoreData.logVisibleDefault = 'hide'
+          restoreData.logHideMigrated = true
+        }
       }
 
       // 有些设置项的 key 是 PageName（页面类型）。
