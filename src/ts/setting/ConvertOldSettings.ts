@@ -19,6 +19,20 @@ interface OldExcludeTagData {
   notNeedTagPartial?: string[] | string
 }
 
+/** 仅描述迁移图像命名规则需要的设置；旧版本可能缺少这些字段。 */
+interface ArtworkNameRuleData {
+  artworkNameRuleMigrated?: boolean
+  userSetName?: string
+  namingRuleList?: string[]
+  nameRuleForEachPageType?: Record<string, string>
+  setNameRuleForEachPageType?: boolean
+  noSerialNo?: boolean
+  noSerialNoForSingleImg?: boolean
+  noSerialNoForMultiImg?: boolean
+  serialNoStart?: number
+  zeroPadding?: boolean
+}
+
 // 为了兼容以前的版本的设置，把旧的设置值转换为新版本的设置值
 class ConvertOldSettings {
   // 旧设置和新设置的对应关系
@@ -100,6 +114,52 @@ class ConvertOldSettings {
     // 这两个字段在新版本里已经不存在了，删除它们，以免被当成未知设置而忽略
     delete data.notNeedTag
     delete data.tagMatchMode
+  }
+
+  /** 将旧版内置的 pixiv 子文件夹规则迁移一次。
+   * 不能根据候选列表中是否存在新规则来判断是否已迁移：实际生效的规则可能仍是旧值。
+   * 不修改自定义规则、Pixivision 规则，或已完成本次迁移的配置。 */
+  public migrateArtworkNameRule(
+    data: ArtworkNameRuleData,
+    oldDefault: string,
+    newDefault: string
+  ): void {
+    if (data.artworkNameRuleMigrated === true) {
+      return
+    }
+    const oldRules = new Set([
+      oldDefault,
+      'pixiv/{page_tag}/{user}-{user_id}/{id}-{title}',
+      'pixiv/{page_title}/{rank}-{id}-{title}',
+      'pixiv/{user}-{user_id}/{series_title}/{series_order}-{title}-{id}',
+      'pixiv/{page_title}/{user}-{user_id}/{id}-{title}',
+    ])
+    const list = data.namingRuleList || []
+    data.namingRuleList = [
+      newDefault,
+      ...list.filter((rule) => rule !== newDefault && !oldRules.has(rule)),
+    ]
+    let activeChanged = false
+    if (data.userSetName && oldRules.has(data.userSetName)) {
+      data.userSetName = newDefault
+      activeChanged = !data.setNameRuleForEachPageType
+    }
+    const rules = data.nameRuleForEachPageType || {}
+    for (const pageType of Object.keys(rules)) {
+      if (oldRules.has(rules[pageType])) {
+        rules[pageType] = newDefault
+        activeChanged ||= !!data.setNameRuleForEachPageType
+      }
+    }
+    if (activeChanged) {
+      // 与 fork 的命名约定一致：单图 [id]，多图 [id_p0]、[id_p1]。
+      data.noSerialNo = true
+      data.noSerialNoForSingleImg = true
+      data.noSerialNoForMultiImg = false
+      data.serialNoStart = 0
+      data.zeroPadding = false
+    }
+    data.artworkNameRuleMigrated = true
   }
 
   /** 传入设置名和旧的设置值，返回新的设置值 */

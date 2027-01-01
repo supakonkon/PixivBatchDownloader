@@ -325,3 +325,21 @@ test('lengthLimit：截断后不超过限制，并保留 id', () => {
   )
   assert.ok(withoutId.endsWith('-100_p0…'), `实际结果：${withoutId}`)
 })
+
+test('fork 普通下载的文件名：单图 [id]、多图 [id_p0] 和 [id_p1]，无子文件夹', () => {
+  const settings = makeSettings()
+  settings.noSerialNo = true
+  settings.noSerialNoForSingleImg = true
+  const fileName = loadFileName(settings, '{user}-{title} [[{id}]]')
+  assert.equal(fileName.createFileName(makeResult()), 'ねこ-标题 [100].jpg')
+  assert.equal(
+    fileName.createFileName(makeResult({ pageCount: 2 })),
+    'ねこ-标题 [100_p0].jpg'
+  )
+  assert.equal(
+    fileName.createFileName(
+      makeResult({ pageCount: 2, index: 1, id: '100_p1' })
+    ),
+    'ねこ-标题 [100_p1].jpg'
+  )
+})

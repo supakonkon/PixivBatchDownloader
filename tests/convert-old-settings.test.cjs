@@ -104,12 +104,98 @@ test('其它拼错的设置名也迁移到正确的键名', () => {
     convertOldSettings.convertKey('swicthImageByKeyboard'),
     'switchImageByKeyboard'
   )
-  assert.equal(convertOldSettings.convertKey('slowCrawlDealy'), 'slowCrawlDelay')
+  assert.equal(
+    convertOldSettings.convertKey('slowCrawlDealy'),
+    'slowCrawlDelay'
+  )
 
   // convertKey 可能被重复调用（setSetting 里还会再转一次），所以必须是幂等的
   assert.equal(
     convertOldSettings.convertKey('switchImageByKeyboard'),
     'switchImageByKeyboard'
   )
-  assert.equal(convertOldSettings.convertKey('slowCrawlDelay'), 'slowCrawlDelay')
+  assert.equal(
+    convertOldSettings.convertKey('slowCrawlDelay'),
+    'slowCrawlDelay'
+  )
+})
+
+const oldArtworkRule = 'pixiv/{user}-{user_id}/{id}-{title}'
+const newArtworkRule = '{user}-{title} [[{id}]]'
+
+test('旧规则仍生效时，候选列表已有新规则也要迁移', () => {
+  const data = {
+    userSetName: oldArtworkRule,
+    namingRuleList: [newArtworkRule, 'custom/{id}', oldArtworkRule],
+    noSerialNo: false,
+    noSerialNoForMultiImg: true,
+    serialNoStart: 1,
+    zeroPadding: true,
+  }
+  convertOldSettings.migrateArtworkNameRule(
+    data,
+    oldArtworkRule,
+    newArtworkRule
+  )
+  assert.equal(data.userSetName, newArtworkRule)
+  assert.equal(
+    JSON.stringify(data.namingRuleList),
+    JSON.stringify([newArtworkRule, 'custom/{id}'])
+  )
+  assert.equal(data.noSerialNo, true)
+  assert.equal(data.noSerialNoForSingleImg, true)
+  assert.equal(data.noSerialNoForMultiImg, false)
+  assert.equal(data.serialNoStart, 0)
+  assert.equal(data.zeroPadding, false)
+  assert.equal(data.artworkNameRuleMigrated, true)
+})
+
+test('迁移各页面旧内置规则，保留自定义和 Pixivision 规则', () => {
+  const data = {
+    userSetName: 'custom/{id}',
+    setNameRuleForEachPageType: true,
+    namingRuleList: [newArtworkRule],
+    nameRuleForEachPageType: {
+      bookmark: 'pixiv/{page_tag}/{user}-{user_id}/{id}-{title}',
+      rank: 'pixiv/{page_title}/{rank}-{id}-{title}',
+      series:
+        'pixiv/{user}-{user_id}/{series_title}/{series_order}-{title}-{id}',
+      contest: 'pixiv/{page_title}/{user}-{user_id}/{id}-{title}',
+      custom: 'pixiv/custom/{id}',
+      pixivision: 'pixivision/{page_title}/{id}',
+    },
+    artistBackupFolder: 'temp/pixiv',
+    artistBackup: true,
+  }
+  convertOldSettings.migrateArtworkNameRule(
+    data,
+    oldArtworkRule,
+    newArtworkRule
+  )
+  for (const key of ['bookmark', 'rank', 'series', 'contest']) {
+    assert.equal(data.nameRuleForEachPageType[key], newArtworkRule)
+  }
+  assert.equal(data.userSetName, 'custom/{id}')
+  assert.equal(data.nameRuleForEachPageType.custom, 'pixiv/custom/{id}')
+  assert.equal(
+    data.nameRuleForEachPageType.pixivision,
+    'pixivision/{page_title}/{id}'
+  )
+  assert.equal(data.artistBackupFolder, 'temp/pixiv')
+  assert.equal(data.artistBackup, true)
+})
+
+test('迁移完成后用户再次选择的规则不被改写', () => {
+  const data = {
+    userSetName: oldArtworkRule,
+    namingRuleList: [oldArtworkRule],
+    artworkNameRuleMigrated: true,
+  }
+  const before = JSON.stringify(data)
+  convertOldSettings.migrateArtworkNameRule(
+    data,
+    oldArtworkRule,
+    newArtworkRule
+  )
+  assert.equal(JSON.stringify(data), before)
 })

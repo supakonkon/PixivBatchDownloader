@@ -59048,6 +59048,47 @@ class ConvertOldSettings {
         delete data.notNeedTag;
         delete data.tagMatchMode;
     }
+    /** 将旧版内置的 pixiv 子文件夹规则迁移一次。
+     * 不能根据候选列表中是否存在新规则来判断是否已迁移：实际生效的规则可能仍是旧值。
+     * 不修改自定义规则、Pixivision 规则，或已完成本次迁移的配置。 */
+    migrateArtworkNameRule(data, oldDefault, newDefault) {
+        if (data.artworkNameRuleMigrated === true) {
+            return;
+        }
+        const oldRules = new Set([
+            oldDefault,
+            'pixiv/{page_tag}/{user}-{user_id}/{id}-{title}',
+            'pixiv/{page_title}/{rank}-{id}-{title}',
+            'pixiv/{user}-{user_id}/{series_title}/{series_order}-{title}-{id}',
+            'pixiv/{page_title}/{user}-{user_id}/{id}-{title}',
+        ]);
+        const list = data.namingRuleList || [];
+        data.namingRuleList = [
+            newDefault,
+            ...list.filter((rule) => rule !== newDefault && !oldRules.has(rule)),
+        ];
+        let activeChanged = false;
+        if (data.userSetName && oldRules.has(data.userSetName)) {
+            data.userSetName = newDefault;
+            activeChanged = !data.setNameRuleForEachPageType;
+        }
+        const rules = data.nameRuleForEachPageType || {};
+        for (const pageType of Object.keys(rules)) {
+            if (oldRules.has(rules[pageType])) {
+                rules[pageType] = newDefault;
+                activeChanged ||= !!data.setNameRuleForEachPageType;
+            }
+        }
+        if (activeChanged) {
+            // 与 fork 的命名约定一致：单图 [id]，多图 [id_p0]、[id_p1]。
+            data.noSerialNo = true;
+            data.noSerialNoForSingleImg = true;
+            data.noSerialNoForMultiImg = false;
+            data.serialNoStart = 0;
+            data.zeroPadding = false;
+        }
+        data.artworkNameRuleMigrated = true;
+    }
     /** 传入设置名和旧的设置值，返回新的设置值 */
     convertString(key, value) {
         // 「复制作品信息的格式」以前用 {n} 作为换行标记，
@@ -64344,6 +64385,7 @@ class Settings {
         userSetName: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
         userSetNameForNovel: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForNovel,
         namingRuleList: [_Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork],
+        artworkNameRuleMigrated: true,
         namingRuleListForNovel: [_Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForNovel],
         folderForMultiImageWorksSwitch: false,
         folderForMultiImageWorksRule: '{pid}',
@@ -64459,29 +64501,29 @@ class Settings {
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Home]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Artwork]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.UserHome]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
-            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.BookmarkLegacy]: 'pixiv/{page_tag}/{user}-{user_id}/{id}-{title}',
-            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Bookmark]: 'pixiv/{page_tag}/{user}-{user_id}/{id}-{title}',
-            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.ArtworkSearch]: 'pixiv/{page_tag}/{user}-{user_id}/{id}-{title}',
+            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.BookmarkLegacy]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
+            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Bookmark]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
+            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.ArtworkSearch]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.AreaRanking]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
-            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.ArtworkRanking]: 'pixiv/{page_title}/{rank}-{id}-{title}',
+            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.ArtworkRanking]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Pixivision]: 'pixivision/{page_title}/{id}',
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.BookmarkDetail]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.NewArtworkFromFollowing]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Discover]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.NewArtworkFromAllUsers]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Novel]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
-            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.NovelSeries]: 'pixiv/{user}-{user_id}/{series_title}/{series_order}-{title}-{id}',
-            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.NovelSearch]: 'pixiv/{page_tag}/{user}-{user_id}/{id}-{title}',
-            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.NovelRanking]: 'pixiv/{page_title}/{rank}-{id}-{title}',
+            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.NovelSeries]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
+            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.NovelSearch]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
+            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.NovelRanking]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.NewNovelFromFollowing]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.NewNovelFromAllUsers]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
-            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.ArtworkSeries]: 'pixiv/{user}-{user_id}/{series_title}/{series_order}-{title}-{id}',
+            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.ArtworkSeries]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Following]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Request]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Unlisted]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.DiscoverUsers]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Dashboard]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
-            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Contest]: 'pixiv/{page_title}/{user}-{user_id}/{id}-{title}',
+            [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.Contest]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.SearchUsers]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.UserRequest]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
             [_PageType__WEBPACK_IMPORTED_MODULE_9__.PageName.NovelGenre]: _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork,
@@ -64856,27 +64898,9 @@ url: {url}`,
             });
         });
     }
-    /** 如果用户使用的是上游的默认命名规则（保存到文件夹里），就换成这个 fork 的默认规则。
-     *
-     * 迁移后 namingRuleList 里会有新规则，所以只会执行一次，之后用户仍然可以改回旧规则 */
+    /** 迁移旧版的默认规则，保留用户自己设置的规则。 */
     migrateNameRule(data) {
-        const oldRule = _Config__WEBPACK_IMPORTED_MODULE_5__.Config.oldDefaultNameRuleForArtwork;
-        const newRule = _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork;
-        const list = data.namingRuleList || [];
-        if (list.includes(newRule)) {
-            return;
-        }
-        data.namingRuleList = [newRule, ...list.filter((rule) => rule !== oldRule)];
-        if (data.userSetName === oldRule) {
-            data.userSetName = newRule;
-            data.noSerialNoForSingleImg = true;
-        }
-        const rules = (data.nameRuleForEachPageType || {});
-        for (const pageType of Object.keys(rules)) {
-            if (rules[pageType] === oldRule) {
-                rules[pageType] = newRule;
-            }
-        }
+        _ConvertOldSettings__WEBPACK_IMPORTED_MODULE_3__.convertOldSettings.migrateArtworkNameRule(data, _Config__WEBPACK_IMPORTED_MODULE_5__.Config.oldDefaultNameRuleForArtwork, _Config__WEBPACK_IMPORTED_MODULE_5__.Config.defaultNameRuleForArtwork);
     }
     // 读取恢复设置
     restore() {
@@ -65047,6 +65071,7 @@ url: {url}`,
         }
         // 自动保存画师只能由用户在每个浏览器配置文件里手动启用，不随导入的设置改变
         loadedJSON.artistBackup = this.settings.artistBackup;
+        this.migrateNameRule(loadedJSON);
         // 开始恢复导入的设置
         this.reset(loadedJSON);
         _Toast__WEBPACK_IMPORTED_MODULE_7__.toast.success(_Language__WEBPACK_IMPORTED_MODULE_8__.lang.transl('_导入成功'));
