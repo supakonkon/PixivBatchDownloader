@@ -1,6 +1,7 @@
 import { lang } from '../Language'
 import { LangTextKey } from '../langText'
 import { optionConfigs } from './OptionConfigs'
+import { forkHiddenOptionNos } from './ForkSettingsPolicy'
 import { OptionCategoryLevel1 } from './Settings'
 import { FormType } from './FormType'
 import { SettingsPanelHelp } from './SettingsPanelHelp'
@@ -336,6 +337,18 @@ class SettingsPanelLayout {
           stickyEligible: true,
           type: 'title',
         })
+        // 保留 DOM（表单事件及兼容逻辑仍依赖它），但整个分类没有可见设置时不显示空标题。
+        const hasVisibleOption = optionConfigs.options.some(
+          (option) =>
+            option.categoryLevel1 === page &&
+            option.categoryLevel2 === group.id &&
+            !option.isCustom &&
+            !forkHiddenOptionNos.has(option.no)
+        )
+        if (!hasVisibleOption) {
+          section.root.style.display = 'none'
+          this.foldableSections.delete(this.makeSectionKey(page, group.id))
+        }
         inner.append(section.root)
         this.canonicalContainers.set(
           this.makeCanonicalKey(page, group.id),

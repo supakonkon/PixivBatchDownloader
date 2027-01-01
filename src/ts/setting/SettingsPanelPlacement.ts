@@ -1,4 +1,5 @@
 import { optionConfigs } from './OptionConfigs'
+import { forkHiddenOptionNos } from './ForkSettingsPolicy'
 import { OptionCategoryLevel1, settings } from './Settings'
 import { FoldableSection, PageId } from './SettingsPanelTypes'
 
@@ -44,7 +45,10 @@ class SettingsPanelPlacement {
       }
 
       const target =
-        showPinnedOnHome && settings.pinnedOptionsV2.includes(option.no)
+        showPinnedOnHome &&
+        !forkHiddenOptionNos.has(option.no) &&
+        !option.isCustom &&
+        settings.pinnedOptionsV2.includes(option.no)
           ? this.homePinnedContent
           : this.getCanonicalContainer(
               option.categoryLevel1,
@@ -63,8 +67,14 @@ class SettingsPanelPlacement {
     if (!pinnedSection) {
       return
     }
-    pinnedSection.root.style.display =
-      settings.pinnedOptionsV2.length > 0 ? 'block' : 'none'
+    pinnedSection.root.style.display = optionConfigs.options.some(
+      (option) =>
+        !forkHiddenOptionNos.has(option.no) &&
+        !option.isCustom &&
+        settings.pinnedOptionsV2.includes(option.no)
+    )
+      ? 'block'
+      : 'none'
   }
 
   public getCanonicalContainer(level1: OptionCategoryLevel1, level2: string) {

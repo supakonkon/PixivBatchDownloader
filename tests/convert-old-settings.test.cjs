@@ -13,7 +13,7 @@ const { test } = require('node:test')
 const ts = require('typescript')
 
 /** 编译真实源码（这个模块没有外部依赖） */
-function loadModule(file) {
+function loadModule(file, globals = {}) {
   const source = fs.readFileSync(
     path.join(__dirname, '..', 'src/ts', file),
     'utf8'
@@ -26,7 +26,7 @@ function loadModule(file) {
     },
   }).outputText
   const exports = {}
-  vm.runInNewContext(code, { exports, console }, { filename: file })
+  vm.runInNewContext(code, { exports, console, ...globals }, { filename: file })
   return exports
 }
 
@@ -198,4 +198,182 @@ test('迁移完成后用户再次选择的规则不被改写', () => {
     newArtworkRule
   )
   assert.equal(JSON.stringify(data), before)
+})
+
+const forkPolicy = loadModule('setting/ForkSettingsPolicy.ts')
+
+test('fork 固定命名与保存路径：旧配置、手动修改、导入和标签页同步均不能绕过', async () => {
+  const old = {
+    artworkNameRuleMigrated: true,
+    userSetName: 'custom/pixiv/{id}',
+    setNameRuleForEachPageType: true,
+    UseDifferentNameRuleIfWorkHasTagSwitch: true,
+    rememberTheLastSaveLocation: true,
+    noSerialNo: false,
+    noSerialNoForSingleImg: false,
+    noSerialNoForMultiImg: true,
+    serialNoStart: 1,
+    zeroPadding: true,
+    exportIDList: true,
+    saveMetaType0: true,
+    artistBackup: true,
+    artistBackupFolder: 'temp/pixiv',
+    downloadThread: 2,
+  }
+  const on = {}
+  let sync
+  const noop = () => {}
+  const EVT = { list: new Proxy({}, { get: (_, key) => key }), fire: noop }
+  const imports = {
+    'webextension-polyfill': {
+      storage: {
+        local: {
+          async get() {
+            return { xzSetting: old }
+          },
+        },
+        onChanged: {
+          addListener: (fn) => {
+            sync = fn
+          },
+        },
+      },
+    },
+    '../EVT': { EVT },
+    '../utils/Utils': {
+      Utils: {
+        deepCopy: structuredClone,
+        debounce: () => noop,
+        loadJSONFile: async () => ({
+          ...old,
+          artistBackup: false,
+          downloadThread: 3,
+        }),
+      },
+    },
+    './ConvertOldSettings': { convertOldSettings },
+    './ForkSettingsPolicy': forkPolicy,
+    '../Config': {
+      Config: {
+        settingStoreName: 'xzSetting',
+        defaultNameRuleForArtwork: newArtworkRule,
+        oldDefaultNameRuleForArtwork: oldArtworkRule,
+        defaultNameRuleForNovel: '{follow_artwork}',
+        downloadThreadMax: 6,
+      },
+    },
+    '../PageType': { PageName: new Proxy({}, { get: (_, key) => key }) },
+    '../utils/SecretSignal': { secretSignal: { register: noop } },
+    '../PPDTask': { ppdTask: { register: noop } },
+    '../Toast': { toast: { success: noop } },
+    '../Language': { lang: { transl: (key) => key } },
+  }
+  const { settings, setSetting } = loadModule('setting/Settings.ts', {
+    require: (name) => imports[name] || {},
+    window: {
+      addEventListener: (name, fn) => {
+        on[name] = fn
+      },
+    },
+  })
+  await Promise.resolve()
+  const check = () => {
+    assert.equal(settings.userSetName, newArtworkRule)
+    assert.equal(settings.setNameRuleForEachPageType, false)
+    assert.equal(settings.UseDifferentNameRuleIfWorkHasTagSwitch, false)
+    assert.equal(settings.rememberTheLastSaveLocation, false)
+    assert.equal(settings.noSerialNo, true)
+    assert.equal(settings.noSerialNoForSingleImg, true)
+    assert.equal(settings.noSerialNoForMultiImg, false)
+    assert.equal(settings.serialNoStart, 0)
+    assert.equal(settings.zeroPadding, false)
+    assert.equal(settings.exportIDList, false)
+    assert.equal(settings.saveMetaType0, false)
+    assert.equal(settings.artistBackup, true)
+    assert.equal(settings.artistBackupFolder, 'temp/pixiv')
+  }
+  check()
+  for (const [key, value] of Object.entries(old)) setSetting(key, value)
+  check()
+  sync({ xzSetting: { newValue: old } }, 'local')
+  check()
+  on.importSettings()
+  for (let i = 0; i < 5; i++) await Promise.resolve()
+  check()
+  assert.equal(settings.downloadThread, 3, '保留日常设置和导入功能')
+})
+
+test('fork 隐藏设置不被重新显示或放进首页置顶区，Artist 自動保全仍可操作', () => {
+  const EVT = { list: new Proxy({}, { get: (_, key) => key }) }
+  const globals = { window: { addEventListener() {} } }
+  const settings = { pinnedOptionsV2: [34, 60, 118] }
+  const { optionConfigs } = loadModule('setting/OptionConfigs.ts', {
+    ...globals,
+    require: (name) =>
+      ({ '../EVT': { EVT }, './Settings': { settings } })[name] || {},
+  })
+  const options = optionConfigs.options.map((option) => ({
+    dataset: { no: String(option.no) },
+    style: {},
+  }))
+  const byNo = new Map(
+    options.map((element) => [Number(element.dataset.no), element])
+  )
+  const { hideOptions } = loadModule('setting/HideOptions.ts', {
+    ...globals,
+    require: (name) =>
+      ({
+        '../EVT': { EVT },
+        '../Config': { Config: { mobile: false } },
+        '../PageType': { pageType: { type: 1, list: { Pixivision: 2 } } },
+        '../Tools': { Tools: { getOption: (_, no) => byNo.get(no) } },
+        './OptionConfigs': { optionConfigs },
+        './ForkSettingsPolicy': forkPolicy,
+      })[name] || {},
+  })
+  hideOptions.init(options)
+  for (const no of forkPolicy.forkHiddenOptionNos) {
+    assert.equal(byNo.get(no)?.style.display, 'none', `隐藏设置 ${no}`)
+  }
+  hideOptions.showOption([34, 60])
+  assert.equal(byNo.get(34).style.display, 'none')
+  assert.equal(byNo.get(60).style.display, 'none')
+  for (const no of [3, 32, 56, 62, 75, 118])
+    assert.equal(byNo.get(no).style.display, 'flex')
+
+  const pinned = []
+  const canonical = { append() {} }
+  const containers = new Map(
+    optionConfigs.options.map((o) => [
+      `${o.categoryLevel1}__${o.categoryLevel2}`,
+      canonical,
+    ])
+  )
+  const section = { root: { style: {} } }
+  const { SettingsPanelPlacement } = loadModule(
+    'setting/SettingsPanelPlacement.ts',
+    {
+      require: (name) =>
+        ({
+          './OptionConfigs': { optionConfigs },
+          './ForkSettingsPolicy': forkPolicy,
+          './Settings': { settings },
+        })[name] || {},
+    }
+  )
+  const placement = new SettingsPanelPlacement({
+    optionElements: byNo,
+    canonicalContainers: containers,
+    homePinnedContent: { append: (el) => pinned.push(Number(el.dataset.no)) },
+    foldableSections: new Map([['home__pinnedOptions', section]]),
+    makeSectionKey: (a, b) => `${a}__${b}`,
+    resetSearchHighlight() {},
+  })
+  placement.placeOptionsToDefaultContainers(true)
+  assert.deepEqual(pinned, [118])
+  placement.updatePinnedSectionVisibility()
+  assert.equal(section.root.style.display, 'block')
+  settings.pinnedOptionsV2 = [34, 60]
+  placement.updatePinnedSectionVisibility()
+  assert.equal(section.root.style.display, 'none')
 })

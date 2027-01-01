@@ -51,6 +51,7 @@ import browser from 'webextension-polyfill'
 import { EVT } from '../EVT'
 import { Utils } from '../utils/Utils'
 import { convertOldSettings } from './ConvertOldSettings'
+import { forkFixedSettingKeys } from './ForkSettingsPolicy'
 import { msgBox } from '../MsgBox'
 import { Config } from '../Config'
 import { secretSignal } from '../utils/SecretSignal'
@@ -1765,6 +1766,11 @@ url: {url}`,
     // 如果此时删除了旧的 key，这里就会直接返回，不会继承旧的设置。
     if (!this.allSettingKeys.includes(key)) {
       return
+    }
+
+    // 保存路径与命名是本 fork 的固定协议，不能被隐藏设置或导入的旧值覆盖。
+    if (forkFixedSettingKeys.has(key)) {
+      value = this.defaultSettings[key] as SettingValue
     }
 
     const keyType = typeof this.defaultSettings[key]

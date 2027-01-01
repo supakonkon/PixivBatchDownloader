@@ -26,8 +26,10 @@ interface ArtistRecord {
   works: Uint32Array
   /** 是否为 AI 画师。用户开始关注这个画师时的状态就是正确的，所以只判断一次，之后不再改变 */
   ai?: boolean
-  /** 已经通知 NAS 把以前保存的作品移动到 AI 画师的文件夹里 */
+  /** s9 的迁移完成标记。旧版只移了当前投稿，不能代表历史作品也已移动 */
   moved?: boolean
+  /** 包含保全历史和待回收作品的迁移通知已被 NAS 取走 */
+  movedWithHistory?: boolean
 }
 
 /** 已经放到下载目录里、正在等待 NAS 取走的作品 */
@@ -37,6 +39,8 @@ interface PendingWork {
   work: number
   date: number
   files: { id: number; size: number; collected?: boolean }[]
+  /** 仅用于移动通知：清单包含历史作品，而非 s9 的仅当前投稿清单 */
+  moveWithHistory?: boolean
   /** 有文件丢失了，需要重新下载 */
   lost?: boolean
 }
@@ -551,14 +555,31 @@ class ArtistBackup {
     }
 
     // 以前保存的作品也要移动。NAS 根据文件名里的作品 id 查找它们
-    const { ai, moved } = this.getRecord(id)
+    const { ai, movedWithHistory, works: saved } = this.getRecord(id)
     const sent = this.state.pending.some(
       (work) => work.artist === id && work.work === 0
     )
-    if (ai && !moved && !sent) {
+    if (ai && !movedWithHistory && !sent) {
+      // 当前投稿列表不包含已经被画师删除的作品。保全历史里的作品也要移走，
+      // 包括还在等待 NAS 回收的作品；只收集 id，不把交错储存的更新时间当成 id。
+      const moveIds = new Set(ids)
+      for (let i = 0; i < saved.length; i += 2) {
+        moveIds.add(saved[i].toString())
+      }
+      for (const work of this.state.pending) {
+        if (work.artist === id && work.work !== 0) {
+          moveIds.add(work.work.toString())
+        }
+      }
       const { root, path } = this.getArtistFolder(id, works[0].userName)
-      const pending: PendingWork = { artist: id, work: 0, date: 0, files: [] }
-      const blob = new Blob([ids.join('\n')], { type: 'text/plain' })
+      const pending: PendingWork = {
+        artist: id,
+        work: 0,
+        date: 0,
+        files: [],
+        moveWithHistory: true,
+      }
+      const blob = new Blob([[...moveIds].join('\n')], { type: 'text/plain' })
       await this.saveFile(blob, `${path}/_move-${id}.txt`, root, pending)
       this.state.pending.push(pending)
       await this.saveState()
@@ -750,7 +771,12 @@ class ArtistBackup {
       } else if (work.files.every((file) => file.collected)) {
         await this.saveRecord(
           work.work === 0
-            ? { ...record, moved: true }
+            ? {
+                ...record,
+                moved: true,
+                // s9 遗留的通知可能在更新后才被回收，不能算作完整历史已迁移。
+                ...(work.moveWithHistory ? { movedWithHistory: true } : {}),
+              }
             : {
                 ...record,
                 works: this.addWork(record.works, work.work, work.date),
