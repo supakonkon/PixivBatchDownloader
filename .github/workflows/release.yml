@@ -1,0 +1,92 @@
+name: Build and publish extension
+
+on:
+  push:
+    branches: [release]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extension-release-${{ github.repository }}
+  cancel-in-progress: true
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Run existing regression tests
+        run: npm test
+      - name: Build extension from source
+        run: |
+          rm -rf dist
+          mkdir -p dist/style
+          npm run gen:icons
+          npm run ts
+          npm run less
+          node pack.js
+      - name: Verify package and derive release identity
+        id: package
+        run: |
+          python3 - <<'PY'
+          import json, os, re, zipfile
+          from pathlib import Path
+
+          source = json.loads(Path('src/manifest.json').read_text())
+          version = source.get('version_name', source['version'])
+          if not re.fullmatch(r'[0-9][0-9A-Za-z.~-]*', version):
+              raise SystemExit(f'Invalid release version: {version}')
+          path = Path('powerfulpixivdownloader.zip')
+          name = f'PixivBatchDownloader-{version}.zip'
+          with zipfile.ZipFile(path) as archive:
+              if archive.testzip() is not None:
+                  raise SystemExit('ZIP integrity check failed')
+              manifest = json.loads(archive.read('manifest.json'))
+              if manifest != source:
+                  raise SystemExit('ZIP manifest does not match the source commit')
+              required = {'js/background.js', 'js/content.js', 'js/injectScript.js', 'style/style.css', 'style/showLargerThumbnails.css'}
+              missing = required.difference(archive.namelist())
+              if missing:
+                  raise SystemExit(f'Missing extension files: {sorted(missing)}')
+          path.rename(name)
+          tag = f'{version}-{os.environ["GITHUB_SHA"][:12]}'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f'version={version}\nname={name}\ntag={tag}\n')
+          print(f'Verified: {name} ({Path(name).stat().st_size} bytes), tag {tag}')
+          PY
+      - name: Publish built ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.package.outputs.version }}
+          ASSET: ${{ steps.package.outputs.name }}
+          TAG: ${{ steps.package.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # A superseded run must not replace the current release.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release" --jq .object.sha)
+          test "$head" = "$GITHUB_SHA"
+          if gh release view "$TAG" --json isDraft,assets > release-state.json; then
+            if [ "$(jq -r .isDraft release-state.json)" = false ]; then
+              jq -e --arg name "$ASSET" '.assets | any(.name == $name and .size > 0)' release-state.json > /dev/null
+              exit 0
+            fi
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --draft \
+              --title "$VERSION" --notes "Built from release commit $GITHUB_SHA."
+          fi
+          gh release upload "$TAG" "$ASSET" --clobber
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release" --jq .object.sha)
+          test "$head" = "$GITHUB_SHA"
+          gh release edit "$TAG" --draft=false --latest

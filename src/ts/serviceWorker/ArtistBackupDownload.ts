@@ -1,4 +1,5 @@
 import browser from 'webextension-polyfill'
+import { keepFilename } from './KeepFilename'
 import {
   ArtistBackupReply,
   ArtistBackupRequest,
@@ -19,12 +20,19 @@ async function getSession() {
 
 /** 保存一个文件，等它写入完成后返回下载项的 id */
 async function download(url: string, filename: string, folder: string) {
-  const id = await browser.downloads.download({
-    url,
-    filename,
-    conflictAction: 'overwrite',
-    saveAs: false,
-  })
+  keepFilename.add(url, filename, 'overwrite')
+  let id: number
+  try {
+    id = await browser.downloads.download({
+      url,
+      filename,
+      conflictAction: 'overwrite',
+      saveAs: false,
+    })
+  } catch (error) {
+    keepFilename.cancel(url)
+    throw error
+  }
   while (true) {
     const [item] = await browser.downloads.search({ id })
     if (!item || item.state === 'interrupted') {
