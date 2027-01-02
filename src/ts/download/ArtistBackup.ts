@@ -11,6 +11,8 @@ import { log } from '../Log'
 import { setSetting, settings } from '../setting/Settings'
 import { states } from '../store/States'
 import { store } from '../store/Store'
+import { Tools } from '../Tools'
+import { UserImageWorksData } from '../crawl/CrawlResult'
 import { IndexedDB } from '../utils/IndexedDB'
 import { Utils } from '../utils/Utils'
 import { ArtistBackupReply, ArtistBackupRequest } from './ArtistBackupType'
@@ -22,14 +24,23 @@ interface ArtistRecord {
   checked: number
   /** 已保存的作品。每个作品占 2 个数字（8 字节）：作品 id、更新时间（Unix 时间，秒） */
   works: Uint32Array
+  /** 是否为 AI 画师。用户开始关注这个画师时的状态就是正确的，所以只判断一次，之后不再改变 */
+  ai?: boolean
+  /** s9 的迁移完成标记。旧版只移了当前投稿，不能代表历史作品也已移动 */
+  moved?: boolean
+  /** 包含保全历史和待回收作品的迁移通知已被 NAS 取走 */
+  movedWithHistory?: boolean
 }
 
 /** 已经放到下载目录里、正在等待 NAS 取走的作品 */
 interface PendingWork {
   artist: number
+  /** 作品 id。0 表示这是移动作品的通知，不是作品 */
   work: number
   date: number
   files: { id: number; size: number; collected?: boolean }[]
+  /** 仅用于移动通知：清单包含历史作品，而非 s9 的仅当前投稿清单 */
+  moveWithHistory?: boolean
   /** 有文件丢失了，需要重新下载 */
   lost?: boolean
 }
@@ -95,6 +106,8 @@ class ArtistBackup {
   private readonly maxPendingSize = 512 * 1024 * 1024
   /** 一次请求多少个作品的概要数据。这也是每次检查时，会检查多少个最新作品有没有被替换 */
   private readonly batch = 48
+  /** 根据多少个最新作品判断是否为 AI 画师 */
+  private readonly aiCheckCount = 10
   /** 长时间没有文件被取走时，显示提示 */
   private readonly stuckTime = 10 * 60 * 1000
 
@@ -123,6 +136,12 @@ class ArtistBackup {
     return /[^\/\s]/.test(folder)
       ? fileNameNormalize.handleNormalName(folder)
       : 'temp/pixiv'
+  }
+
+  /** AI 画师的文件夹在 rootFolder 旁边，名称以 -ai 结尾 */
+  private getArtistFolder(artist: number, name: string) {
+    const root = this.rootFolder + (this.getRecord(artist).ai ? '-ai' : '')
+    return { root, path: `${root}/${this.safeName(name) || artist}` }
   }
 
   /** 用户启用此功能时，如果当前浏览器配置文件里没有保存记录，就需要用户确认，
@@ -286,8 +305,8 @@ class ArtistBackup {
 
   // storage.local 只能保存 JSON，所以需要把 Uint32Array 转换成普通数组
 
-  private packRecord({ id, checked, works }: ArtistRecord): StoredRecord {
-    return { id, checked, works: [...works] }
+  private packRecord(record: ArtistRecord): StoredRecord {
+    return { ...record, works: [...record.works] }
   }
 
   private packState(state: BackupState): StoredState {
@@ -454,6 +473,9 @@ class ArtistBackup {
         this.checkWorkError(error, `user ${id}`)
         return true
       }
+      if (i === 0) {
+        await this.checkAI(id, ids, list)
+      }
 
       for (const workId of batch) {
         const work = list[workId]
@@ -508,6 +530,62 @@ class ArtistBackup {
     console.error(`画师自动保存跳过 ${target}`, error)
   }
 
+  /** 最新的 10 个作品里，超过一半是 AI 生成的画师，视为 AI 画师 */
+  private async checkAI(
+    id: number,
+    ids: string[],
+    list: UserImageWorksData['body']['works']
+  ) {
+    const works = ids
+      .slice(0, this.aiCheckCount)
+      .map((workId) => list[workId])
+      .filter((work) => work && !work.isMasked)
+    if (works.length === 0) {
+      return
+    }
+
+    if (this.getRecord(id).ai === undefined) {
+      const count = works.filter(
+        (work) => work.aiType === 2 || Tools.checkAIFromTags(work.tags || [])
+      ).length
+      await this.saveRecord({
+        ...this.getRecord(id),
+        ai: count > works.length / 2,
+      })
+    }
+
+    // 以前保存的作品也要移动。NAS 根据文件名里的作品 id 查找它们
+    const { ai, movedWithHistory, works: saved } = this.getRecord(id)
+    const sent = this.state.pending.some(
+      (work) => work.artist === id && work.work === 0
+    )
+    if (ai && !movedWithHistory && !sent) {
+      // 当前投稿列表不包含已经被画师删除的作品。保全历史里的作品也要移走，
+      // 包括还在等待 NAS 回收的作品；只收集 id，不把交错储存的更新时间当成 id。
+      const moveIds = new Set(ids)
+      for (let i = 0; i < saved.length; i += 2) {
+        moveIds.add(saved[i].toString())
+      }
+      for (const work of this.state.pending) {
+        if (work.artist === id && work.work !== 0) {
+          moveIds.add(work.work.toString())
+        }
+      }
+      const { root, path } = this.getArtistFolder(id, works[0].userName)
+      const pending: PendingWork = {
+        artist: id,
+        work: 0,
+        date: 0,
+        files: [],
+        moveWithHistory: true,
+      }
+      const blob = new Blob([[...moveIds].join('\n')], { type: 'text/plain' })
+      await this.saveFile(blob, `${path}/_move-${id}.txt`, root, pending)
+      this.state.pending.push(pending)
+      await this.saveState()
+    }
+  }
+
   private async backupWork(
     pending: PendingWork,
     artistName: string,
@@ -516,11 +594,11 @@ class ArtistBackup {
     isUgoira: boolean
   ) {
     const id = pending.work.toString()
-    const folder = this.safeName(artistName) || pending.artist.toString()
+    const { root, path } = this.getArtistFolder(pending.artist, artistName)
     const save = async (blob: Blob, fileId: string, ext: string) => {
       // 浏览器不能设置文件的日期，所以用 .t{Unix 时间} 传递给 NAS。NAS 设置日期后会从文件名里移除它
       const name = `${this.safeName(title)}-${fileId}.t${fileDate}.${ext}`
-      await this.saveFile(blob, `${this.rootFolder}/${folder}/${name}`, pending)
+      await this.saveFile(blob, `${path}/${name}`, root, pending)
     }
 
     await this.waitRequest()
@@ -575,7 +653,13 @@ class ArtistBackup {
     }
   }
 
-  private async saveFile(blob: Blob, path: string, pending: PendingWork) {
+  /** root 是 path 开头的文件夹，后台用它检查保存位置 */
+  private async saveFile(
+    blob: Blob,
+    path: string,
+    root: string,
+    pending: PendingWork
+  ) {
     await this.waitSpace(blob.size, pending)
     const url = URL.createObjectURL(blob)
     try {
@@ -583,7 +667,7 @@ class ArtistBackup {
         action: 'download',
         url,
         filename: fileNameNormalize.handleNormalName(path),
-        folder: this.rootFolder,
+        folder: root,
       })
       pending.files.push({ id: id!, size: blob.size })
     } finally {
@@ -685,10 +769,19 @@ class ArtistBackup {
       if (work.lost) {
         await this.saveRecord({ ...record, checked: 0 })
       } else if (work.files.every((file) => file.collected)) {
-        await this.saveRecord({
-          ...record,
-          works: this.addWork(record.works, work.work, work.date),
-        })
+        await this.saveRecord(
+          work.work === 0
+            ? {
+                ...record,
+                moved: true,
+                // s9 遗留的通知可能在更新后才被回收，不能算作完整历史已迁移。
+                ...(work.moveWithHistory ? { movedWithHistory: true } : {}),
+              }
+            : {
+                ...record,
+                works: this.addWork(record.works, work.work, work.date),
+              }
+        )
       } else {
         rest.push(work)
       }

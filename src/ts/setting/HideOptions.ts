@@ -4,6 +4,7 @@ import { pageType } from '../PageType'
 import { Tools } from '../Tools'
 import { states } from '../store/States'
 import { optionConfigs } from './OptionConfigs'
+import { forkHiddenOptionNos } from './ForkSettingsPolicy'
 
 /** 在初始化和切换页面之后，隐藏一些不该显示的设置项 */
 // 备注：它也会把不需要隐藏的设置项都显示出来，不过这是附带的，主要目的还是为了隐藏设置项
@@ -11,6 +12,7 @@ class HideOptions {
   public init(allOption: NodeListOf<HTMLElement>) {
     this.allOption = allOption
     this.bindEvents()
+    this.display()
   }
 
   private allOption!: NodeListOf<HTMLElement>
@@ -69,7 +71,7 @@ class HideOptions {
 
   /** 判断是否需要隐藏某个设置 */
   private needHideOption(no: number) {
-    if (this.customOptions.includes(no)) {
+    if (forkHiddenOptionNos.has(no) || this.customOptions.includes(no)) {
       return true
     }
 
@@ -94,7 +96,10 @@ class HideOptions {
 
   /** 显示指定的选项 */
   public showOption(no: number[]) {
-    this.setDisplay(no, 'flex')
+    this.setDisplay(
+      no.filter((id) => !forkHiddenOptionNos.has(id)),
+      'flex'
+    )
   }
 
   /** 显示或隐藏指定的选项 */

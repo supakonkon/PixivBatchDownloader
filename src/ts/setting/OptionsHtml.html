@@ -1559,7 +1559,7 @@
       data-xztext="_图像作品的命名规则"
     ></a>
 
-    <span class="fileNameRuleBtnsArea">
+    <span class="fileNameRuleBtnsArea" style="display: none">
       <slot data-name="saveNamingRuleForArtwork"></slot>
       <button
         type="button"
@@ -1581,6 +1581,7 @@
   <textarea
     class="centerPanelTextArea beautify_scrollbar grow fileNameRule"
     name="userSetName"
+    readonly
     rows="1"
     placeholder="__DEFAULT_NAME_RULE_FOR_ARTWORK__"
   >
@@ -1595,7 +1596,7 @@ __DEFAULT_NAME_RULE_FOR_ARTWORK__</textarea
     <!-- __NAMING_RULE_HELP_HTML__ -->
   </p>
 
-  <p>
+  <p style="display: none">
     <button
       type="button"
       class="showFileNameTip textButton toggleArea longTextButton"

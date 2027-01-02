@@ -51,6 +51,7 @@ import browser from 'webextension-polyfill'
 import { EVT } from '../EVT'
 import { Utils } from '../utils/Utils'
 import { convertOldSettings } from './ConvertOldSettings'
+import { forkFixedSettingKeys } from './ForkSettingsPolicy'
 import { msgBox } from '../MsgBox'
 import { Config } from '../Config'
 import { secretSignal } from '../utils/SecretSignal'
@@ -270,6 +271,8 @@ interface XzSetting {
   userSetName: string
   userSetNameForNovel: string
   namingRuleList: string[]
+  /** 是否已经完成旧版图像命名规则的迁移 */
+  artworkNameRuleMigrated: boolean
   namingRuleListForNovel: string[]
   folderForMultiImageWorksSwitch: boolean
   folderForMultiImageWorksRule: string
@@ -565,6 +568,8 @@ interface XzSetting {
   seriesNovelNameRule: string
   filterSearchResults: boolean
   logVisibleDefault: 'show' | 'hide'
+  /** 是否已经把以前保存的 logVisibleDefault 改为 hide */
+  logHideMigrated: boolean
   tipPinOption: boolean
   tipCloseAskFileSaveLocation: boolean
   tipCloseAskFileSaveLocationOnce: boolean
@@ -940,6 +945,7 @@ class Settings {
     userSetName: Config.defaultNameRuleForArtwork,
     userSetNameForNovel: Config.defaultNameRuleForNovel,
     namingRuleList: [Config.defaultNameRuleForArtwork],
+    artworkNameRuleMigrated: true,
     namingRuleListForNovel: [Config.defaultNameRuleForNovel],
     folderForMultiImageWorksSwitch: false,
     folderForMultiImageWorksRule: '{pid}',
@@ -1055,33 +1061,29 @@ class Settings {
       [PageName.Home]: Config.defaultNameRuleForArtwork,
       [PageName.Artwork]: Config.defaultNameRuleForArtwork,
       [PageName.UserHome]: Config.defaultNameRuleForArtwork,
-      [PageName.BookmarkLegacy]:
-        'pixiv/{page_tag}/{user}-{user_id}/{id}-{title}',
-      [PageName.Bookmark]: 'pixiv/{page_tag}/{user}-{user_id}/{id}-{title}',
-      [PageName.ArtworkSearch]:
-        'pixiv/{page_tag}/{user}-{user_id}/{id}-{title}',
+      [PageName.BookmarkLegacy]: Config.defaultNameRuleForArtwork,
+      [PageName.Bookmark]: Config.defaultNameRuleForArtwork,
+      [PageName.ArtworkSearch]: Config.defaultNameRuleForArtwork,
       [PageName.AreaRanking]: Config.defaultNameRuleForArtwork,
-      [PageName.ArtworkRanking]: 'pixiv/{page_title}/{rank}-{id}-{title}',
+      [PageName.ArtworkRanking]: Config.defaultNameRuleForArtwork,
       [PageName.Pixivision]: 'pixivision/{page_title}/{id}',
       [PageName.BookmarkDetail]: Config.defaultNameRuleForArtwork,
       [PageName.NewArtworkFromFollowing]: Config.defaultNameRuleForArtwork,
       [PageName.Discover]: Config.defaultNameRuleForArtwork,
       [PageName.NewArtworkFromAllUsers]: Config.defaultNameRuleForArtwork,
       [PageName.Novel]: Config.defaultNameRuleForArtwork,
-      [PageName.NovelSeries]:
-        'pixiv/{user}-{user_id}/{series_title}/{series_order}-{title}-{id}',
-      [PageName.NovelSearch]: 'pixiv/{page_tag}/{user}-{user_id}/{id}-{title}',
-      [PageName.NovelRanking]: 'pixiv/{page_title}/{rank}-{id}-{title}',
+      [PageName.NovelSeries]: Config.defaultNameRuleForArtwork,
+      [PageName.NovelSearch]: Config.defaultNameRuleForArtwork,
+      [PageName.NovelRanking]: Config.defaultNameRuleForArtwork,
       [PageName.NewNovelFromFollowing]: Config.defaultNameRuleForArtwork,
       [PageName.NewNovelFromAllUsers]: Config.defaultNameRuleForArtwork,
-      [PageName.ArtworkSeries]:
-        'pixiv/{user}-{user_id}/{series_title}/{series_order}-{title}-{id}',
+      [PageName.ArtworkSeries]: Config.defaultNameRuleForArtwork,
       [PageName.Following]: Config.defaultNameRuleForArtwork,
       [PageName.Request]: Config.defaultNameRuleForArtwork,
       [PageName.Unlisted]: Config.defaultNameRuleForArtwork,
       [PageName.DiscoverUsers]: Config.defaultNameRuleForArtwork,
       [PageName.Dashboard]: Config.defaultNameRuleForArtwork,
-      [PageName.Contest]: 'pixiv/{page_title}/{user}-{user_id}/{id}-{title}',
+      [PageName.Contest]: Config.defaultNameRuleForArtwork,
       [PageName.SearchUsers]: Config.defaultNameRuleForArtwork,
       [PageName.UserRequest]: Config.defaultNameRuleForArtwork,
       [PageName.NovelGenre]: Config.defaultNameRuleForArtwork,
@@ -1239,7 +1241,8 @@ url: {url}`,
     seriesNovelNameRule:
       'novel series/{page_tag}/{series_title}-{series_id}-{user}-{part}-{tags}.{ext}',
     filterSearchResults: false,
-    logVisibleDefault: 'show',
+    logVisibleDefault: 'hide',
+    logHideMigrated: true,
     tipCloseAskFileSaveLocation: true,
     tipPinOption: true,
     tipCloseAskFileSaveLocationOnce: true,
@@ -1482,29 +1485,13 @@ url: {url}`,
     })
   }
 
-  /** 如果用户使用的是上游的默认命名规则（保存到文件夹里），就换成这个 fork 的默认规则。
-   *
-   * 迁移后 namingRuleList 里会有新规则，所以只会执行一次，之后用户仍然可以改回旧规则 */
+  /** 迁移旧版的默认规则，保留用户自己设置的规则。 */
   private migrateNameRule(data: XzSetting) {
-    const oldRule = Config.oldDefaultNameRuleForArtwork
-    const newRule = Config.defaultNameRuleForArtwork
-    const list = data.namingRuleList || []
-    if (list.includes(newRule)) {
-      return
-    }
-    data.namingRuleList = [newRule, ...list.filter((rule) => rule !== oldRule)]
-    if (data.userSetName === oldRule) {
-      data.userSetName = newRule
-      data.noSerialNoForSingleImg = true
-    }
-    const rules = (data.nameRuleForEachPageType || {}) as {
-      [pageType: string]: string
-    }
-    for (const pageType of Object.keys(rules)) {
-      if (rules[pageType] === oldRule) {
-        rules[pageType] = newRule
-      }
-    }
+    convertOldSettings.migrateArtworkNameRule(
+      data,
+      Config.oldDefaultNameRuleForArtwork,
+      Config.defaultNameRuleForArtwork
+    )
   }
 
   // 读取恢复设置
@@ -1515,6 +1502,11 @@ url: {url}`,
       if (result[Config.settingStoreName]) {
         restoreData = result[Config.settingStoreName] as XzSetting
         this.migrateNameRule(restoreData)
+        // 日志区域默认隐藏。只修改一次，之后用户仍然可以改为显示
+        if (!restoreData.logHideMigrated) {
+          restoreData.logVisibleDefault = 'hide'
+          restoreData.logHideMigrated = true
+        }
       }
 
       // 有些设置项的 key 是 PageName（页面类型）。
@@ -1708,6 +1700,7 @@ url: {url}`,
     }
     // 自动保存画师只能由用户在每个浏览器配置文件里手动启用，不随导入的设置改变
     loadedJSON.artistBackup = this.settings.artistBackup
+    this.migrateNameRule(loadedJSON)
     // 开始恢复导入的设置
     this.reset(loadedJSON)
     toast.success(lang.transl('_导入成功'))
@@ -1773,6 +1766,11 @@ url: {url}`,
     // 如果此时删除了旧的 key，这里就会直接返回，不会继承旧的设置。
     if (!this.allSettingKeys.includes(key)) {
       return
+    }
+
+    // 保存路径与命名是本 fork 的固定协议，不能被隐藏设置或导入的旧值覆盖。
+    if (forkFixedSettingKeys.has(key)) {
+      value = this.defaultSettings[key] as SettingValue
     }
 
     const keyType = typeof this.defaultSettings[key]

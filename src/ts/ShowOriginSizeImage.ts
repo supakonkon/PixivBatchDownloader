@@ -80,6 +80,13 @@ class ShowOriginSizeImage {
 
   private _show = false
 
+  /** 原图正在显示时，返回它的作品 id 和图片序号 */
+  public get showing() {
+    return this.show && this.workId
+      ? { id: this.workId, index: this.index }
+      : undefined
+  }
+
   private get show() {
     return this._show
   }
@@ -558,4 +565,4 @@ class ShowOriginSizeImage {
   }
 }
 
-new ShowOriginSizeImage()
+export const showOriginSizeImage = new ShowOriginSizeImage()

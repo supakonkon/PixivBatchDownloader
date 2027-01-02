@@ -65,6 +65,14 @@ class ImageViewer {
    * 用静态标记避免重复注册 commandCopyWorkInfo 的监听器 */
   private static cmdListenerAdded = false
 
+  /** 图片查看器正在显示时，返回它的作品 id 和图片序号 */
+  public static get showing() {
+    const viewer = ImageViewer.current
+    return viewer?.show
+      ? { id: viewer.cfg.workId, index: viewer.index }
+      : undefined
+  }
+
   // 图片查看器初始化时会获取作品数据
   private workData: ArtworkData | undefined
 

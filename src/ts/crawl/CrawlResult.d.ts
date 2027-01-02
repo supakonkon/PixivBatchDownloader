@@ -594,6 +594,9 @@ export interface UserImageWorksData {
         /** 更新时间。画师替换图片后会变化 */
         updateDate: string
         isMasked: boolean
+        /**是否为 AI 生成。0 未知 1 否 2 是 */
+        aiType: 0 | 1 | 2
+        tags: string[]
       }
     }
   }
